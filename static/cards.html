@@ -18,6 +18,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500&family=Noto+Sans+Telugu:wght@400;500&family=Noto+Sans+KR:wght@400;500&family=Noto+Sans+JP:wght@400;500&family=Noto+Sans+Bengali:wght@400;500&family=Noto+Naskh+Arabic:wght@400;500&family=Noto+Sans+Thai:wght@400;500&family=Noto+Sans+Hebrew:wght@400;500&display=swap" rel="stylesheet">
   <script src="/static/label-picker.js"></script>
   <link rel="stylesheet" href="/static/pages/cards.css">
+  <link rel="stylesheet" href="/static/pages/vocab-match.css">
 </head>
 <body>
 
@@ -35,7 +36,15 @@
     <span class="deck-toggle-chevron">▾</span>
   </button>
   <div id="filter-picker-wrap"></div>
+  <button class="deck-toggle" id="cards-match-open" type="button">Quick Match</button>
 </div>
+<dialog class="vm-dialog" id="cards-match" aria-labelledby="cards-match-title">
+  <div class="vm-dialog-head">
+    <h2 id="cards-match-title">Quick Match</h2>
+    <form method="dialog"><button class="deck-toggle">Close</button></form>
+  </div>
+  <div id="cards-match-body"></div>
+</dialog>
 <div class="deck-picker" id="deck-picker" style="display:none">
   <div class="deck-picker-inner" id="deck-picker-list"></div>
 </div>
@@ -194,6 +203,7 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/static/pages/vocab-match.js"></script>
 <script src="/static/pages/cards.js"></script>
 <div class="xp-pop" id="xp-pop"></div>
 

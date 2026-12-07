@@ -12,6 +12,7 @@ spike_output/
 .mcp.json
 verbecc.log
 data/vapid_keys.json
+data/study-packs/
 
 # Even glasses SDK debug logs
 even-terminal-*.log

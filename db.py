@@ -1252,6 +1252,65 @@ async def get_or_create_label(user_id: int, name: str, is_story_label: bool = Fa
         return cursor.lastrowid
 
 
+async def _insert_card(conn, user_id: int, source_text: str, target_text: str,
+                       romanization: str, target_lang: str, audio_data: bytes | None = None,
+                       notes: str | None = None, priority: int = 3, classifier: str = "",
+                       canonical_card_id: int | None = None, cefr_level: str | None = None) -> int:
+    safe_cefr = cefr_level if cefr_level in {"A1", "A2", "B1", "B2", "C1", "C2"} else None
+    cursor = await conn.execute(
+        """INSERT INTO cards (user_id, source_text, target_text, romanization, target_lang,
+                              audio_data, notes, priority, classifier, canonical_card_id, cefr_level)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (user_id, source_text, target_text, romanization, target_lang,
+         audio_data, notes, max(1, min(5, priority)), classifier or "", canonical_card_id, safe_cefr),
+    )
+    card_id = cursor.lastrowid
+    for face in FACES:
+        await conn.execute(
+            "INSERT INTO card_faces (card_id, face) VALUES (?, ?)",
+            (card_id, face),
+        )
+    return card_id
+
+
+async def add_study_words(user_id: int, lang: str, label_name: str,
+                          words: list[dict]) -> tuple[int, int, int]:
+    """Import a unit atomically, reusing exact matches with their review history."""
+    async with connect() as conn:
+        await conn.execute("BEGIN IMMEDIATE")
+        await conn.execute(
+            "INSERT OR IGNORE INTO labels (user_id, name) VALUES (?, ?)",
+            (user_id, label_name),
+        )
+        async with conn.execute(
+            "SELECT id FROM labels WHERE user_id=? AND name=? COLLATE NOCASE",
+            (user_id, label_name),
+        ) as cur:
+            label_id = (await cur.fetchone())[0]
+        created = reused = 0
+        for word in words:
+            async with conn.execute(
+                """SELECT c.id FROM cards c
+                   LEFT JOIN card_labels cl ON cl.card_id=c.id AND cl.label_id=?
+                   WHERE c.user_id=? AND c.target_lang=? AND c.target_text=?
+                   ORDER BY c.suspended, cl.label_id IS NULL, c.id LIMIT 1""",
+                (label_id, user_id, lang, word["target_text"]),
+            ) as cur:
+                row = await cur.fetchone()
+            if row:
+                card_id = row[0]
+                reused += 1
+            else:
+                card_id = await _insert_card(conn, user_id, target_lang=lang, **word)
+                created += 1
+            await conn.execute(
+                "INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)",
+                (card_id, label_id),
+            )
+        await conn.commit()
+    return label_id, created, reused
+
+
 async def create_card(
     user_id: int,
     source_text: str,
@@ -1267,22 +1326,10 @@ async def create_card(
     suggested_label_names: list[str] | None = None,
     cefr_level: str | None = None,
 ) -> int:
-    _VALID_CEFR = {"A1", "A2", "B1", "B2", "C1", "C2"}
-    safe_cefr = cefr_level if cefr_level in _VALID_CEFR else None
     async with connect() as db:
-        cursor = await db.execute(
-            """INSERT INTO cards (user_id, source_text, target_text, romanization, target_lang,
-                                  audio_data, notes, priority, classifier, canonical_card_id, cefr_level)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (user_id, source_text, target_text, romanization, target_lang,
-             audio_data, notes, max(1, min(5, priority)), classifier or "", canonical_card_id, safe_cefr),
-        )
-        card_id = cursor.lastrowid
-        for face in FACES:
-            await db.execute(
-                "INSERT INTO card_faces (card_id, face) VALUES (?, ?)",
-                (card_id, face),
-            )
+        card_id = await _insert_card(
+            db, user_id, source_text, target_text, romanization, target_lang,
+            audio_data, notes, priority, classifier, canonical_card_id, cefr_level)
         # Collect all label ids to assign.
         all_label_ids: list[int] = list(label_ids or [])
 
@@ -3468,17 +3515,24 @@ def _parse_bookmarks(raw: str | None) -> list[int]:
 async def create_textbook(user_id: int, course_id: int, title: str,
                           filename: str, pages: list[str],
                           visuals: list[dict] | None = None,
-                          pdf_media_id: str | None = None) -> int:
+                          pdf_media_id: str | None = None, *,
+                          chapters: list[dict] | None = None,
+                          study_pack: dict | None = None,
+                          study_audio: list[tuple[int, int, bytes]] | None = None) -> int:
     async with connect() as db:
         cur = await db.execute(
             """INSERT INTO textbooks (user_id, course_id, title, filename,
                                       num_pages, pages_json, images_json,
-                                      pdf_media_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                      pdf_media_id, chapters_json, study_pack_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (user_id, course_id, (title or "").strip()[:200],
              (filename or "").strip()[:200], len(pages), json.dumps(pages),
-             json.dumps(visuals or [], ensure_ascii=False), pdf_media_id),
+             json.dumps(visuals or [], ensure_ascii=False), pdf_media_id,
+             json.dumps(chapters or [], ensure_ascii=False),
+             json.dumps(study_pack, ensure_ascii=False) if study_pack else None),
         )
+        if study_audio:
+            await _insert_textbook_study_audio(db, cur.lastrowid, study_audio)
         await db.commit()
         return cur.lastrowid
 
@@ -3508,7 +3562,8 @@ async def list_textbooks(user_id: int, course_id: int) -> list[dict]:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """SELECT id, title, filename, num_pages, chapters_json, images_json,
-                      pdf_media_id, last_page, bookmarks_json, created_at
+                      pdf_media_id, last_page, bookmarks_json, created_at,
+                      study_pack_json IS NOT NULL AS has_study_pack
                FROM textbooks WHERE user_id=? AND course_id=? ORDER BY id""",
             (user_id, course_id),
         ) as cur:
@@ -3531,6 +3586,62 @@ async def list_textbooks(user_id: int, course_id: int) -> list[dict]:
             out.append(r)
         return out
 
+
+async def get_textbook_study_pack(user_id: int, textbook_id: int) -> dict | None:
+    async with connect() as conn:
+        conn.row_factory = aiosqlite.Row
+        async with conn.execute(
+            """SELECT t.title, t.num_pages, t.study_pack_json, c.target_lang AS lang
+               FROM textbooks t JOIN courses c ON c.id=t.course_id
+               WHERE t.id=? AND t.user_id=?""",
+            (textbook_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+    if row is None:
+        return None
+    return {"title": row["title"], "num_pages": row["num_pages"], "lang": row["lang"],
+            "pack": json.loads(row["study_pack_json"]) if row["study_pack_json"] else None}
+
+
+async def _insert_textbook_study_audio(conn, textbook_id: int,
+                                       recordings: list[tuple[int, int, bytes]]) -> None:
+    await conn.executemany(
+        """INSERT INTO textbook_study_audio (textbook_id, unit_number, clip_number, mp3)
+           VALUES (?, ?, ?, ?)""",
+        [(textbook_id, unit, clip, data) for unit, clip, data in recordings],
+    )
+
+
+async def get_textbook_study_audio(user_id: int, textbook_id: int,
+                                    unit_number: int, clip_number: int) -> bytes | None:
+    async with connect() as conn:
+        async with conn.execute(
+            """SELECT a.mp3 FROM textbook_study_audio a
+               JOIN textbooks t ON t.id=a.textbook_id
+               WHERE t.user_id=? AND a.textbook_id=? AND a.unit_number=? AND a.clip_number=?""",
+            (user_id, textbook_id, unit_number, clip_number),
+        ) as cur:
+            row = await cur.fetchone()
+    return row[0] if row else None
+
+
+async def save_textbook_study_pack(user_id: int, textbook_id: int, pack: dict,
+                                    chapters: list[dict],
+                                    recordings: list[tuple[int, int, bytes]]) -> bool:
+    async with connect() as conn:
+        cur = await conn.execute(
+            """UPDATE textbooks SET study_pack_json=?,
+                   chapters_json=CASE WHEN chapters_json='[]' THEN ? ELSE chapters_json END
+               WHERE id=? AND user_id=?""",
+            (json.dumps(pack, ensure_ascii=False), json.dumps(chapters, ensure_ascii=False),
+             textbook_id, user_id),
+        )
+        if not cur.rowcount:
+            return False
+        await conn.execute("DELETE FROM textbook_study_audio WHERE textbook_id=?", (textbook_id,))
+        await _insert_textbook_study_audio(conn, textbook_id, recordings)
+        await conn.commit()
+        return True
 
 async def get_textbook(user_id: int, textbook_id: int) -> dict | None:
     """One book incl. its pages (ownership-checked)."""

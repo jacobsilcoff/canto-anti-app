@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <script>(function(){var t=localStorage.getItem('theme')||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;})();</script>
+  <meta name="theme-color" content="#f5f4ef">
+  <script src="/static/theme.js" defer></script>
+  <title>{{APP_NAME}} — Textbook study</title>
+  <link rel="icon" href="/static/icons/icon-192.png">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/pages/textbooks.css">
+  <link rel="stylesheet" href="/static/pages/vocab-match.css">
+  <link rel="stylesheet" href="/static/pages/textbook-study.css">
+</head>
+<body>
+<header>{{NAV}}</header>
+<main class="tb-page tsp-page">
+  <a class="tsp-back" href="/textbooks">‹ Textbooks</a>
+  <div class="tb-head"><div><h1 id="tsp-title">Textbook study</h1></div></div>
+  <p id="tsp-status" role="status">Loading study pack…</p>
+  <div id="tsp-import" class="tsp-import" hidden>
+    <p id="tsp-import-hint">Import a JSON study pack prepared for this PDF.</p>
+    <label class="tb-btn tsp-file" for="tsp-file">Choose study pack</label>
+    <input id="tsp-file" type="file" accept=".json,application/json">
+  </div>
+  <div id="tsp-workspace" hidden>
+    <div class="tsp-unit">
+      <label class="tb-field"><span>Unit</span><select class="tb-input" id="tsp-unit"></select></label>
+      <a id="tsp-source" class="tb-mini tb-study-link" href="/textbooks">Open PDF</a>
+    </div>
+    <nav class="tsp-modes" aria-label="Study modes" id="tsp-modes">
+      <button class="tb-mini" type="button" data-mode="vocab">Vocabulary</button>
+      <button class="tb-mini" type="button" data-mode="match">Quick Match</button>
+      <button class="tb-mini" type="button" data-mode="cloze">Fill in the blanks</button>
+      <button class="tb-mini" type="button" data-mode="listening">Listen to the story</button>
+      <button class="tb-mini" type="button" data-mode="grammar">Grammar</button>
+    </nav>
+    <section class="tsp-study" id="tsp-content" aria-label="Study activity"></section>
+    <details class="tsp-settings"><summary>Manage study pack</summary><div id="tsp-replace"></div></details>
+  </div>
+</main>
+<script src="/static/pages/vocab-match.js"></script>
+<script src="/static/pages/textbook-study.js"></script>
+</body>
+</html>

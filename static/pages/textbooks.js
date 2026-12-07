@@ -14,6 +14,12 @@
     }
     _courseId = course.id; _lang = course.target_lang;
     await loadBooks();
+    const params = new URLSearchParams(location.search);
+    const bookId = Number(params.get('book'));
+    const page = Number(params.get('page'));
+    if (Number.isSafeInteger(bookId) && bookId > 0) {
+      await openReader(bookId, Number.isSafeInteger(page) ? page : 0);
+    }
   }
 
   async function loadBooks() {
@@ -60,6 +66,7 @@
           <div class="tb-card-actions">
             <button class="tb-read-btn" onclick="openReader(${b.id})">${pct > 0 ? 'Resume' : 'Read'}</button>
             <button class="tb-mini" onclick="event.stopPropagation();openChapters(${b.id})">Chapters</button>
+            <a class="tb-mini tb-study-link" href="/textbooks/${b.id}/study">${b.has_study_pack ? 'Study units' : 'Study pack'}</a>
             <button class="tb-mini" onclick="renameBook(${b.id})">Rename</button>
             <button class="tb-mini danger" onclick="deleteBook(${b.id})">Delete</button>
           </div>
@@ -81,6 +88,8 @@
       <p class="tb-sub">${esc(file.name)} · ${(file.size / 1048576).toFixed(1)} MB</p>
       <label class="tb-field"><span>Name this textbook</span>
         <input class="tb-input" id="up-title" maxlength="200" value="${esc(defaultTitle)}"></label>
+      <label class="tb-field"><span>Prepared study pack (optional JSON)</span>
+        <input class="tb-input" id="up-pack" type="file" accept=".json,application/json"></label>
       <div id="up-status"></div>
       <div class="tb-row-actions">
         <button class="tb-btn ghost" id="up-cancel" onclick="closeModal()">Cancel</button>
@@ -119,7 +128,12 @@
   async function doUpload(file) {
     if (_busy) return;
     const title = (document.getElementById('up-title').value || '').trim();
+    const pack = document.getElementById('up-pack').files[0];
     if (!title) { _upStatus('<div class="tb-error">Give the textbook a name.</div>'); return; }
+    if (pack && pack.size > 8 * 1024 * 1024) {
+      _upStatus('<div class="tb-error">The study pack is larger than 8 MB.</div>');
+      return;
+    }
     _busy = true;
     document.getElementById('up-go').disabled = true;
     const cancel = document.getElementById('up-cancel'); if (cancel) cancel.disabled = true;
@@ -127,6 +141,7 @@
       const fd = new FormData();
       fd.append('file', file);
       fd.append('title', title);
+      if (pack) fd.append('study_pack', pack);
       _upStatus('<div class="tb-progress-note"><span class="spinner"></span> Uploading… 0%</div>');
       const data = await _uploadWithProgress(
         `/api/courses/${_courseId}/textbooks`, fd,
@@ -136,11 +151,15 @@
             ? '<div class="tb-progress-note"><span class="spinner"></span> Reading the PDF — extracting text, page structure and images…</div>'
             : `<div class="tb-progress-note"><span class="spinner"></span> Uploading… ${pct}%</div>`);
         });
+      if (data.has_study_pack) {
+        location.assign(`/textbooks/${data.id}/study`);
+        return;
+      }
       closeModal();
       await loadBooks();
       // Chapter detection is a separate request; show it running on the card
       // rather than firing it into the void.
-      detectChaptersFor(data.id);
+      if (data.needs_analysis) detectChaptersFor(data.id);
     } catch (e) {
       _upStatus(`<div class="tb-error">${esc(e.message || 'Upload failed.')}</div>`);
       document.getElementById('up-go').disabled = false;
@@ -195,11 +214,12 @@
   let _bookmarks = new Set();
   let _saveTimer = null;
 
-  async function openReader(id) {
+  async function openReader(id, initialPage = 0) {
     // Open the shell first: /reader carries every page's text, so on a big book
     // the tap would otherwise do nothing visible for a second or more.
     const book = _books.find(b => b.id === id);
     document.getElementById('tbr-title').textContent = book ? book.title : 'Opening…';
+    document.getElementById('tbr-study').href = `/textbooks/${id}/study`;
     document.getElementById('tbr-imgwrap').innerHTML = '<div class="spinner tbr-spin"></div>';
     document.getElementById('tbr-imgwrap').dataset.page = '';
     document.getElementById('tbr-text').innerHTML = '';
@@ -219,7 +239,7 @@
     _rb = await r.json();
     _splits = [];              // drop the previous book's markers (loadSplits fills)
     _bookmarks = new Set(_rb.bookmarks || []);
-    _page = Math.min(Math.max(1, _rb.last_page || 1), _rb.num_pages || 1);
+    _page = Math.min(Math.max(1, initialPage || _rb.last_page || 1), _rb.num_pages || 1);
     document.getElementById('tbr-title').textContent = _rb.title;
     // Say it once, up front, when the PDF can't rasterize its whole page range —
     // otherwise it just looks like the book breaks partway through.
@@ -250,6 +270,7 @@
 
   function renderPage() {
     if (!_rb) return;
+    document.getElementById('tbr-study').href = `/textbooks/${_rb.id}/study?page=${_page}`;
     const n = _rb.num_pages;
     document.getElementById('tbr-pageno').textContent = `Page ${_page} / ${n}`;
     document.getElementById('tbr-prev').disabled = _page <= 1;

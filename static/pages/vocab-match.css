@@ -1,0 +1,23 @@
+.vm-instructions, .vm-progress { color: var(--text-muted); }
+.vm-progress { font-variant-numeric: tabular-nums; font-size: .875rem; margin: 12px 0; }
+.vm-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.vm-column { display: grid; grid-auto-rows: minmax(54px, 1fr); gap: 8px; }
+.vm-tile, .vm-actions button {
+  font: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; color: var(--text);
+  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+  cursor: pointer;
+}
+.vm-tile kbd { display: inline-block; font-size: .7rem; color: var(--text-muted); margin-inline-end: 7px; }
+.vm-tile[aria-pressed="true"] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.vm-tile[aria-pressed="true"] kbd { color: inherit; }
+.vm-tile:disabled { opacity: .4; cursor: default; }
+.vm-feedback { min-height: 1.4em; margin-top: 10px; }
+.vm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vm-actions button { margin-top: 10px; }
+.vm-dialog {
+  box-sizing: border-box; width: min(540px, calc(100% - 24px)); max-height: calc(100dvh - 24px);
+  border: 1px solid var(--border); border-radius: 16px; padding: 18px; color: var(--text); background: var(--surface);
+}
+.vm-dialog::backdrop { background: var(--overlay); }
+.vm-dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.vm-dialog-head h2 { margin: 0; }

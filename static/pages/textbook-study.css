@@ -1,0 +1,36 @@
+.tsp-page { max-width: 780px; }
+.tsp-back { display: inline-block; margin-bottom: 12px; color: var(--primary); font-size: .875rem; }
+.tsp-unit { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 14px; }
+.tsp-unit .tb-field { flex: 1 1 175px; min-width: 0; margin: 0; }
+.tsp-unit a { min-height: 40px; }
+.tsp-modes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.tsp-modes button { min-height: 38px; padding: 8px 12px; font-size: .85rem; }
+.tsp-modes button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
+.tsp-study { padding: clamp(12px, 3vw, 22px); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+.tsp-study h2 { margin: 0 0 8px; font-size: 1.2rem; }
+.tsp-study p { margin: 8px 0; }
+.tsp-study .tb-row-actions { justify-content: start; }
+.tsp-file { display: inline-block; cursor: pointer; }
+.tsp-import input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.tsp-import:focus-within .tsp-file { outline: 2px solid var(--primary); outline-offset: 3px; }
+.tsp-settings { margin-top: 16px; color: var(--text-muted); font-size: .875rem; }
+.tsp-settings summary { cursor: pointer; }
+.tsp-vocab { list-style: none; margin: 12px 0 0; padding: 0; }
+.tsp-vocab li { display: grid; grid-template-columns: minmax(105px, 2fr) minmax(135px, 3fr); gap: 8px; padding: 10px 4px; border-top: 1px solid var(--border); }
+.tsp-target { font-size: 1.15em; font-weight: 600; }
+.tsp-romanization, .tsp-muted { display: block; color: var(--text-muted); font-size: .85rem; }
+.tsp-prompt { font-size: clamp(1.3rem, 3vw, 1.7rem); font-weight: 600; line-height: 1.55; }
+.tsp-blank { display: inline-block; text-align: center; min-width: 2.5em; margin: 0 .15em; color: var(--primary); border-bottom: 2px solid currentColor; }
+.tsp-answer { display: block; margin: 12px 0; }
+.tsp-answer input, .tsp-answer textarea { margin-top: 5px; }
+.tsp-feedback { margin: 12px 0 0; font-weight: 600; }
+.tsp-feedback:empty { margin: 0; }
+.tsp-choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.tsp-choices button { min-height: 38px; font-size: .9rem; }
+.tsp-audio { display: block; width: 100%; max-width: 430px; margin-top: 12px; }
+.tsp-story-text { white-space: pre-line; }
+.tsp-grammar { margin: 0; }
+.tsp-grammar > div + div { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.tsp-grammar dt { font-weight: 700; font-size: 1.15rem; }
+.tsp-grammar dd { margin: 6px 0 0; }
+.tsp-grammar blockquote { margin: 8px 0 0; padding-left: 10px; border-left: 2px solid var(--border); }

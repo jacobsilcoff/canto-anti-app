@@ -290,6 +290,32 @@
     return `?label_ids=${ids.join(',')}`;
   }
 
+  const matchDialog = document.getElementById('cards-match');
+  const matchBody = document.getElementById('cards-match-body');
+  let matchRequest;
+  function closeMatch() {
+    matchRequest?.abort();
+    matchBody.replaceChildren();
+    matchBody.onkeydown = null;
+  }
+  matchDialog.addEventListener('close', closeMatch);
+  document.getElementById('cards-match-open').addEventListener('click', async () => {
+    matchRequest?.abort();
+    const request = matchRequest = new AbortController();
+    matchBody.textContent = 'Loading cards…';
+    matchDialog.showModal();
+    try {
+      const response = await fetch('/api/cards/all-faces' + filterQuery(), { signal: request.signal });
+      if (!response.ok) throw new Error();
+      const { cards } = await response.json();
+      if (!request.signal.aborted && matchDialog.open) {
+        VocabMatch.mount(matchBody, cards.filter(card => card.face === 'target'));
+      }
+    } catch {
+      if (!request.signal.aborted) matchBody.textContent = 'Could not load cards. Close and try again.';
+    }
+  });
+
   // ── Priority dots ─────────────────────────────────────────────────────────
   function renderPriorityDots(priority, interactive, onChange) {
     const wrap = document.createElement('div');
@@ -1869,6 +1895,7 @@
   })();
 
   document.addEventListener('keydown', e => {
+    if (matchDialog.open) return;
     if (document.getElementById('translate-panel').classList.contains('open')) {
       if (e.key === 'Escape') closeTranslatePanel();
       return;

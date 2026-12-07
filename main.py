@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import datetime
 import hashlib
 import io
@@ -14,6 +16,7 @@ import uuid as _uuid
 import httpx
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -26,7 +29,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -46,6 +49,7 @@ import tokenizer
 import translation
 import learning
 import textbook
+from textbook_study import StudyPack
 import grammar_lessons
 import foundations
 import tutor
@@ -1595,6 +1599,11 @@ async def browse_page():
 @app.get("/textbooks", response_class=HTMLResponse)
 async def textbooks_page():
     return _html("textbooks.html", active="/textbooks")
+
+
+@app.get("/textbooks/{textbook_id}/study", response_class=HTMLResponse)
+async def textbook_study_page(textbook_id: int):
+    return _html("textbook-study.html", active="/textbooks")
 
 
 @app.get("/settings", response_class=HTMLResponse)
@@ -4609,12 +4618,49 @@ def _chapter_anchors(book: dict, start: int, end: int) -> tuple[str, str]:
     return "", ""
 
 
+async def _read_study_pack(
+    file: UploadFile, lang: str, num_pages: int,
+) -> tuple[dict, list[dict], list[tuple[int, int, bytes]]]:
+    raw = await _read_upload_limited(file, 8 * 1024 * 1024, "Study pack")
+    try:
+        pack = StudyPack.model_validate_json(raw)
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        location = ".".join(str(part) for part in error["loc"])
+        detail = f"{location}: {error['msg']}" if location else error["msg"]
+        raise HTTPException(422, f"Invalid study pack. {detail}") from exc
+    if pack.lang != lang:
+        raise HTTPException(422, "This study pack is for a different course language.")
+    if any(unit.end > num_pages for unit in pack.units):
+        raise HTTPException(422, "The pack refers to pages outside this PDF.")
+    chapters = textbook._norm_chapters(
+        {"chapters": [{"title": unit.title, "start": unit.start, "end": unit.end} for unit in pack.units]},
+        num_pages)
+    content = pack.model_dump()
+    recordings = []
+    for unit_number, unit in enumerate(content["units"], 1):
+        encoded_audio = [unit.pop("story_mp3"), *(clip.pop("audio_mp3") for clip in unit["listening"])]
+        for clip_number, encoded in enumerate(encoded_audio):
+            if not encoded:
+                continue
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except binascii.Error:
+                data = b""
+            has_frame = len(data) >= 2 and data[0] == 0xff and (data[1] & 0xe0) == 0xe0
+            if not data.startswith(b"ID3") and not has_frame:
+                raise HTTPException(422, f"Unit {unit_number} has invalid MP3 audio.")
+            recordings.append((unit_number, clip_number, data))
+    return content, chapters, recordings
+
+
 @app.post("/api/courses/{course_id}/textbooks")
 @limiter.limit("20/hour;50/day")
 async def upload_textbook(request: Request, course_id: int,
                           file: UploadFile = File(...),
                           title: str = Form(""),
-                          user: dict = Depends(current_user)):
+                          user: dict = Depends(current_user),
+                          *, study_pack: Annotated[UploadFile | None, File()] = None):
     """Stage 1 of the textbook import: extract and store the book.
 
     Extracts text per visible PDF page (including CropBox-split spreads), cleans
@@ -4632,7 +4678,11 @@ async def upload_textbook(request: Request, course_id: int,
     except extract.ExtractError as e:
         raise HTTPException(400, str(e))
 
-    book_title = title.strip()[:200] or (extracted.get("title") or "").strip() or \
+    pack, chapters, recordings = None, [], []
+    if study_pack is not None:
+        pack, chapters, recordings = await _read_study_pack(
+            study_pack, course["target_lang"], len(pages))
+    book_title = title.strip()[:200] or (pack or {}).get("title") or (extracted.get("title") or "").strip() or \
         re.sub(r"\.pdf$", "", file.filename or "textbook", flags=re.I)
     expect_native = translation.SCRIPT_BY_LANG.get(
         course["target_lang"], "latin") != "latin"
@@ -4679,15 +4729,16 @@ async def upload_textbook(request: Request, course_id: int,
             })
         tb_id = await db.create_textbook(
             user["id"], course_id, book_title, file.filename or "", pages,
-            visual_meta, pdf_media_id=pdf_media_id)
+            visual_meta, pdf_media_id=pdf_media_id, chapters=chapters, study_pack=pack,
+            study_audio=recordings)
     except Exception:
         await db.delete_media_records(stored_visual_ids)
         for path in stored_files:
             path.unlink(missing_ok=True)
         raise
     return {"id": tb_id, "title": book_title, "num_pages": len(pages),
-            "chapters": [], "visual_count": len(visual_meta),
-            "needs_analysis": True,
+            "chapters": chapters, "visual_count": len(visual_meta),
+            "needs_analysis": not chapters, "has_study_pack": pack is not None,
             "low_text_quality": quality["low_quality"],
             "low_text_quality_reason": quality["reason"],
             "poor_pages": quality["poor_pages"],
@@ -4702,6 +4753,78 @@ async def list_course_textbooks(course_id: int, user: dict = Depends(current_use
     if not course:
         raise HTTPException(404, "Course not found")
     return {"textbooks": await db.list_textbooks(user["id"], course_id)}
+
+
+@app.get("/api/textbooks/{textbook_id}/study")
+async def get_textbook_study(textbook_id: int, user: dict = Depends(current_user)):
+    book = await db.get_textbook_study_pack(user["id"], textbook_id)
+    if book is None:
+        raise HTTPException(404, "Book not found")
+    return book
+
+
+@app.put("/api/textbooks/{textbook_id}/study")
+@limiter.limit("20/hour")
+async def import_textbook_study(request: Request, textbook_id: int,
+                                file: UploadFile = File(...),
+                                user: dict = Depends(current_user)):
+    book = await db.get_textbook_study_pack(user["id"], textbook_id)
+    if book is None:
+        raise HTTPException(404, "Book not found")
+    pack, chapters, recordings = await _read_study_pack(file, book["lang"], book["num_pages"])
+    if not await db.save_textbook_study_pack(user["id"], textbook_id, pack, chapters, recordings):
+        raise HTTPException(404, "Book not found")
+    return {"title": book["title"], "pack": pack}
+
+
+@app.post("/api/textbooks/{textbook_id}/study/{unit_number}/cards")
+@limiter.limit("30/hour")
+async def save_textbook_study_cards(request: Request, textbook_id: int, unit_number: int,
+                                    user: dict = Depends(current_user)):
+    book = await db.get_textbook_study_pack(user["id"], textbook_id)
+    pack = book["pack"] if book else None
+    if not pack or not 1 <= unit_number <= len(pack["units"]):
+        raise HTTPException(404, "Study unit not found")
+    unit = pack["units"][unit_number - 1]
+    # Some word lists intentionally repeat an entry within the same unit.
+    words = {}
+    for word in unit["vocab"]:
+        words.setdefault(word["target_text"], word)
+    label_name = f"📕 {pack['title'][:56]} · Unit {unit_number}"
+    label_id, created, reused = await db.add_study_words(
+        user["id"], book["lang"], label_name, list(words.values()))
+    if created:
+        await db.bump_quest(user["id"], "add_cards", created)
+    return {"label_id": label_id, "created": created, "reused": reused}
+
+
+@app.get("/api/textbooks/{textbook_id}/study/{unit_number}/audio/{clip_number}.mp3")
+@limiter.limit("60/minute")
+async def textbook_study_audio(request: Request, textbook_id: int, unit_number: int,
+                               clip_number: int, user: dict = Depends(current_user)):
+    data = await db.get_textbook_study_audio(user["id"], textbook_id, unit_number, clip_number)
+    cache_key = data
+    if data is None:
+        book = await db.get_textbook_study_pack(user["id"], textbook_id)
+        pack = book["pack"] if book else None
+        if not pack or not 1 <= unit_number <= len(pack["units"]):
+            raise HTTPException(404, "Study unit not found")
+        clips = pack["units"][unit_number - 1]["listening"]
+        if not clips or not 0 <= clip_number <= len(clips):
+            raise HTTPException(404, "Audio clip not found")
+        text = clips[clip_number - 1]["text"] if clip_number else "\n".join(c["text"] for c in clips)
+        lang = book["lang"]
+        cache_key = f"{lang}\n{text}".encode()
+    etag = '"' + hashlib.sha256(cache_key).hexdigest() + '"'
+    headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    if data is None:
+        try:
+            data = await audio.generate(text, lang)
+        except Exception as exc:
+            raise HTTPException(502, "Could not generate audio. Try again.") from exc
+    return Response(data, media_type="audio/mpeg", headers=headers)
 
 
 @app.get("/api/textbooks/{textbook_id}/units")
