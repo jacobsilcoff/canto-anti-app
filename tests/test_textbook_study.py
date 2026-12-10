@@ -5,6 +5,7 @@ import base64
 from io import BytesIO
 import json
 import time
+import uuid
 
 from httpx import ASGITransport, AsyncClient
 from pypdf import PdfWriter
@@ -89,7 +90,13 @@ async def test_prepared_pack_from_upload_to_flashcards(tmp_path, monkeypatch):
             return b"test mp3"
 
         monkeypatch.setattr(main.audio, "generate", audio_stub)
-        assert (await client.get(f"{path}/1/audio/1.mp3")).content == audio_data
+        recorded = f"{path}/1/audio/1.mp3"
+        assert (await client.get(recorded)).content == audio_data
+        partial = await client.get(recorded, headers={"Range": "bytes=3-6"})
+        assert partial.status_code == 206
+        assert partial.headers["content-range"] == f"bytes 3-6/{len(audio_data)}"
+        assert partial.content == audio_data[3:7]
+        assert (await client.get(recorded, headers={"Range": "bytes=99-"})).status_code == 416
         clip = f"{path}/1/audio/0.mp3"
         response = await client.get(clip)
         assert response.content == b"test mp3"
@@ -101,3 +108,39 @@ async def test_prepared_pack_from_upload_to_flashcards(tmp_path, monkeypatch):
         assert (await client.put(path, files={"file": ("study.json", json.dumps(pack))})).status_code == 404
         assert (await client.post(f"{path}/1/cards")).status_code == 404
         assert (await client.get(clip)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_quick_match_credits_first_tries_once_per_card_without_reviewing(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "match.db"))
+    monkeypatch.setattr(main.limiter, "enabled", False)
+    await db.init()
+    learner = await db.create_user("match-learner", auth.hash_password("password1"))
+    other = await db.create_user("other-learner", auth.hash_password("password2"))
+    await db.create_session("match-session", learner, time.time() + 3600)
+    card = await db.create_card(learner, "breakfast", "早餐")
+    missed = await db.create_card(learner, "lunch", "午餐")
+    french = await db.create_card(learner, "bread", "pain", target_lang="fr")
+    foreign = await db.create_card(other, "a meal", "食飯")
+    before = await db.get_face_state(learner, card, "target")
+
+    payload = {
+        "lang": "yue", "round_id": str(uuid.uuid4()),
+        "first_answers": [
+            {"prompt_id": card, "answer_id": card},
+            {"prompt_id": missed, "answer_id": card},
+            {"prompt_id": missed, "answer_id": missed},
+            {"prompt_id": french, "answer_id": french},
+            {"prompt_id": foreign, "answer_id": foreign},
+        ],
+    }
+    async with AsyncClient(transport=ASGITransport(app=main.app), base_url="https://test") as client:
+        client.cookies.set("session", "match-session")
+        same_round = await asyncio.gather(*(client.post("/api/cards/quick-match", json=payload) for _ in range(2)))
+        assert all(result.json() == {"xp": 1} for result in same_round)
+        replay = await client.post("/api/cards/quick-match", json={**payload, "round_id": str(uuid.uuid4())})
+        assert replay.json() == {"xp": 0}
+
+    assert await db.get_points_total(learner, "yue") == 1
+    assert await db.get_streak(learner) == 1
+    assert await db.get_face_state(learner, card, "target") == before

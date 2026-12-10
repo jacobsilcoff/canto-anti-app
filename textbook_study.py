@@ -29,12 +29,15 @@ class StoryClip(BaseModel):
 
 class ListeningClip(StoryClip):
     audio_mp3: str = Field(default="", max_length=512_000)
+    romanization: str = Field(default="", max_length=700)
+    section: str = Field(default="", max_length=100)
 
 
 class GrammarPoint(BaseModel):
     pattern: ShortText
     explanation: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     example: StoryClip
+    practice: list[StudyBlank] = Field(default_factory=list, max_length=12)
 
 
 class StudyUnit(BaseModel):

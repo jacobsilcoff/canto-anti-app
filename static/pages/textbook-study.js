@@ -11,14 +11,10 @@
   const params = new URLSearchParams(location.search);
   let pack, unit, unitNumber;
   let mode = tabs.some(tab => tab.dataset.mode === params.get('mode')) ? params.get('mode') : 'vocab';
-  let currentAudio = null;
-  let deviceSpeech = null;
-
-  function stopDeviceSpeech() {
-    if (!deviceSpeech) return;
-    deviceSpeech = null;
-    window.speechSynthesis.cancel();
-  }
+  let disposeActivity;
+  const audioPreferences = { captions: 'hidden', speed: '1', english: false };
+  const listeningDrafts = new Map();
+  const worksheets = new Map();
 
   function status(text, error = false) {
     const node = $('tsp-status');
@@ -38,6 +34,8 @@
 
   function showBook(data, requestedUnit = 0) {
     pack = data.pack;
+    listeningDrafts.clear();
+    worksheets.clear();
     status('');
     $('tsp-title').textContent = pack?.title || data.title;
     $('tsp-import').hidden = false;
@@ -62,14 +60,8 @@
   }
 
   function render() {
-    stopDeviceSpeech();
-    if (currentAudio) {
-      currentAudio.pause();
-      currentAudio.removeAttribute('src');
-      currentAudio.load();
-      currentAudio = null;
-    }
-    content.onkeydown = null;
+    disposeActivity?.();
+    disposeActivity = null;
     content.replaceChildren();
     for (const tab of tabs) {
       tab.hidden = Array.isArray(unit[tab.dataset.mode]) && !unit[tab.dataset.mode].length;
@@ -80,11 +72,11 @@
     const activities = {
       vocab: showVocabulary,
       match: () => VocabMatch.mount(content, unit.vocab),
-      cloze: () => showCloze(unit.cloze),
-      listening: () => showListening(),
-      grammar: showGrammar,
+      cloze: () => showPractice(false),
+      listening: showListening,
+      grammar: () => showPractice(true),
     };
-    activities[mode]();
+    disposeActivity = activities[mode]();
   }
 
   function showVocabulary() {
@@ -126,206 +118,22 @@
     };
   }
 
-  function normalize(text) {
-    return text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '');
-  }
-
-  function showCloze(round, missed = [], index = 0) {
-    if (index >= round.length) {
-      content.innerHTML = `
-        <h2>Blanks complete</h2><p>${round.length - missed.length} / ${round.length} correct without a reveal.</p>
-        <div class="tb-row-actions">
-          ${missed.length ? '<button class="tb-btn" id="tsp-retry">Retry missed blanks</button>' : ''}
-          <button class="tb-btn ghost" id="tsp-restart">Start again</button>
-        </div>`;
-      if (missed.length) $('tsp-retry').onclick = () => showCloze(missed);
-      $('tsp-restart').onclick = () => showCloze(unit.cloze);
-      ($('tsp-retry') || $('tsp-restart')).focus();
-      return;
-    }
-    const item = round[index];
-    content.innerHTML = `
-      <p class="tsp-muted">Blank ${index + 1} of ${round.length}</p>
-      <p class="tsp-prompt">${esc(item.before)}<span class="tsp-blank" aria-label="blank">　</span>${esc(item.after)}</p>
-      ${item.hint ? `<p>${esc(item.hint)}</p>` : ''}
-      <form id="tsp-cloze-form">
-        <label class="tsp-answer">Fill in the blank
-          <input class="tb-input" id="tsp-answer" autocomplete="off" spellcheck="false" required></label>
-        <div class="tb-row-actions">
-          <button class="tb-btn" id="tsp-check" type="submit">Check</button>
-          <button class="tb-btn ghost" id="tsp-reveal" type="button">Reveal</button>
-          <button class="tb-btn ghost" id="tsp-next" type="button" hidden>Next</button>
-        </div>
-      </form>
-      <div class="tsp-feedback" id="tsp-feedback" role="status"></div>`;
-    const answer = $('tsp-answer');
-    const next = $('tsp-next');
-    const feedback = $('tsp-feedback');
-    function finish(correct, revealed = false) {
-      if (!correct) missed.push(item);
-      feedback.textContent = correct ? 'Correct.' : (revealed ? 'Answer revealed.' : 'Expected answer.');
-      feedback.append(document.createTextNode(' ' + item.answer));
-      content.querySelector('.tsp-blank').textContent = item.answer;
-      answer.readOnly = true;
-      $('tsp-check').hidden = $('tsp-reveal').hidden = true;
-      next.hidden = false;
-      next.focus();
-    }
-    $('tsp-cloze-form').onsubmit = event => {
-      event.preventDefault();
-      if (!next.hidden || !answer.value.trim()) return;
-      finish([item.answer, ...item.alternatives].some(option => normalize(option) === normalize(answer.value)));
-    };
-    $('tsp-reveal').onclick = () => finish(false, true);
-    next.onclick = () => {
-      showCloze(round, missed, index + 1);
-      $('tsp-answer')?.focus();
-    };
+  function showPractice(grammar) {
+    const key = `${unitNumber}:${mode}`;
+    if (!worksheets.has(key)) worksheets.set(key, {});
+    TextbookPractice.mount(content, { unit, grammar, state: worksheets.get(key) });
   }
 
   function showListening() {
-    const clips = unit.listening;
-    let part = 1;
-    let speed = 1;
-    let task = 'transcribe';
-    content.innerHTML = `
-      <h2>Listen to the story</h2>
-      <p class="tsp-muted">Synthesized audio · Replay at normal or slower speed.</p>
-      <div class="tsp-unit">
-        <label class="tb-field"><span>Audio</span><select class="tb-input" id="tsp-clip">
-          <option value="0">Full story</option>
-          ${clips.map((_, index) => `<option value="${index + 1}">Part ${index + 1} of ${clips.length}</option>`).join('')}
-        </select></label>
-        <label class="tb-field"><span>Task</span><select class="tb-input" id="tsp-task">
-          <option value="transcribe">Transcribe</option><option value="translate">Translate</option>
-        </select></label>
-      </div>
-      <div id="tsp-listen-exercise"></div>`;
-    $('tsp-clip').value = String(part);
-    $('tsp-clip').onchange = event => {
-      part = Number(event.target.value);
-      listeningExercise();
-    };
-    $('tsp-task').onchange = event => {
-      task = event.target.value;
-      setPrompt();
-    };
-
-    function setPrompt() {
-      const draft = $('tsp-listen-answer');
-      const prompt = task === 'transcribe' ? 'Type what you hear' : 'Type an English translation';
-      const label = $('tsp-listen-label');
-      label.textContent = prompt;
-      if (draft.dataset.task !== task) {
-        draft.value = '';
-        draft.dataset.task = task;
-      }
-    }
-
-    function listeningExercise() {
-      stopDeviceSpeech();
-      currentAudio?.pause();
-      const activeClips = part ? [clips[part - 1]] : clips;
-      const text = activeClips.map(clip => clip.text).join('\n');
-      const english = activeClips.map(clip => clip.translation).join('\n');
-      $('tsp-listen-exercise').innerHTML = `
-        <audio class="tsp-audio" id="tsp-audio" preload="none" controls aria-label="Story audio"></audio>
-        <div class="tb-row-actions">
-          <button class="tb-btn ghost" id="tsp-speed" type="button" aria-pressed="${speed < 1}">Slow (0.75×)</button>
-          <button class="tb-btn ghost" id="tsp-audio-retry" type="button" hidden>Retry audio</button>
-          ${pack.lang === 'yue' && window.speechSynthesis
-            ? '<button class="tb-btn ghost" id="tsp-device-voice" type="button">Use device voice</button>' : ''}
-        </div>
-        <p class="tsp-muted" id="tsp-audio-status" role="status"></p>
-        <label class="tsp-answer"><span id="tsp-listen-label"></span>
-          <textarea class="tb-input" id="tsp-listen-answer" rows="${part ? 3 : 6}" spellcheck="false"></textarea>
-        </label>
-        <details id="tsp-reference">
-          <summary>Reveal transcript and translation</summary>
-          <p class="tsp-story-text tsp-target">${esc(text)}</p>
-          <p class="tsp-story-text">${esc(english)}</p>
-        </details>
-        <div class="tb-row-actions">
-          <button class="tb-btn ghost" id="tsp-prev-clip" type="button" ${part === 0 ? 'disabled' : ''}>Previous</button>
-          <button class="tb-btn" id="tsp-next-clip" type="button" ${part === clips.length ? 'disabled' : ''}>Next part</button>
-        </div>`;
-      setPrompt();
-      const player = currentAudio = $('tsp-audio');
-      const message = $('tsp-audio-status');
-      const retry = $('tsp-audio-retry');
-      const device = $('tsp-device-voice');
-      player.src = `${api}/${unitNumber}/audio/${part}.mp3`;
-      player.defaultPlaybackRate = player.playbackRate = speed;
-      player.addEventListener('play', stopDeviceSpeech);
-      player.addEventListener('error', () => {
-        if (player !== currentAudio) return;
-        message.textContent = 'Audio unavailable. Try again.';
-        retry.hidden = false;
-      });
-      player.addEventListener('playing', () => {
-        retry.hidden = true;
-        message.textContent = '';
-      });
-      if (device) device.onclick = () => {
-        stopDeviceSpeech();
-        const voice = window.speechSynthesis.getVoices().find(item => /^(yue(?:[-_]|$)|zh[-_]HK$)/i.test(item.lang));
-        if (!voice) {
-          message.textContent = 'No Cantonese device voice is available.';
-          return;
-        }
-        player.pause();
-        const utterance = deviceSpeech = new SpeechSynthesisUtterance(text);
-        utterance.voice = voice;
-        utterance.lang = voice.lang;
-        utterance.rate = speed;
-        message.textContent = 'Playing with your device voice.';
-        utterance.onend = () => {
-          if (deviceSpeech !== utterance) return;
-          deviceSpeech = null;
-          message.textContent = '';
-        };
-        utterance.onerror = () => {
-          if (deviceSpeech !== utterance) return;
-          deviceSpeech = null;
-          message.textContent = 'Device voice unavailable. Try the audio player.';
-        };
-        window.speechSynthesis.speak(utterance);
-      };
-      retry.onclick = () => {
-        message.textContent = '';
-        retry.hidden = true;
-        player.load();
-        player.play().catch(() => {
-          message.textContent = 'Audio unavailable. Try again.';
-          retry.hidden = false;
-        });
-      };
-      $('tsp-speed').onclick = event => {
-        speed = speed === 1 ? 0.75 : 1;
-        player.defaultPlaybackRate = player.playbackRate = speed;
-        event.target.setAttribute('aria-pressed', String(speed < 1));
-      };
-      function go(offset, focusId) {
-        part += offset;
-        $('tsp-clip').value = String(part);
-        listeningExercise();
-        const button = $(focusId);
-        (button.disabled ? $('tsp-clip') : button).focus();
-      }
-      $('tsp-prev-clip').onclick = () => go(-1, 'tsp-prev-clip');
-      $('tsp-next-clip').onclick = () => go(1, 'tsp-next-clip');
-    }
-    listeningExercise();
-  }
-
-  function showGrammar() {
-    content.innerHTML = `
-      <h2>Unit grammar</h2>
-      <dl class="tsp-grammar">${unit.grammar.map(point => `
-        <div><dt>${esc(point.pattern)}</dt><dd>${esc(point.explanation)}
-          <blockquote><div class="tsp-target">${esc(point.example.text)}</div>
-          <div>${esc(point.example.translation)}</div></blockquote>
-        </dd></div>`).join('')}</dl>`;
+    const number = unitNumber;
+    if (!listeningDrafts.has(number)) listeningDrafts.set(number, new Map());
+    return TextbookListening.mount(content, {
+      clips: unit.listening,
+      lang: pack.lang,
+      audioUrl: part => `${api}/${number}/audio/${part}.mp3`,
+      preferences: audioPreferences,
+      drafts: listeningDrafts.get(number),
+    });
   }
 
   selector.onchange = selectUnit;
@@ -338,7 +146,10 @@
   };
 
   const fileInput = $('tsp-file');
-  window.addEventListener('pagehide', stopDeviceSpeech);
+  window.addEventListener('pagehide', () => disposeActivity?.());
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && unit) render();
+  });
   fileInput.onchange = async () => {
     const file = fileInput.files[0];
     fileInput.value = '';

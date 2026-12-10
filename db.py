@@ -4846,22 +4846,51 @@ async def set_active_drill(user_id: int, conv_id: int, drill_id: int | None) -> 
 
 # ── Points ledger (light gamification) ──────────────────────────────────────────
 
+async def _record_points(conn, user_id: int, lang: str, points: int, reason: str) -> None:
+    await conn.execute(
+        "INSERT INTO points_ledger (user_id, lang, points, reason) VALUES (?, ?, ?, ?)",
+        (user_id, lang, int(points), (reason or "").strip()[:200]),
+    )
+    # XP and the study day belong to the same transaction, including streak freezes.
+    await _mark_study_day(conn, user_id)
+
+
 async def add_points(user_id: int, lang: str, points: int, reason: str = "") -> None:
     if points <= 0:
         return
-    async with connect() as db:
-        await db.execute(
-            "INSERT INTO points_ledger (user_id, lang, points, reason) VALUES (?, ?, ?, ?)",
-            (user_id, lang, int(points), (reason or "").strip()[:200]),
+    async with connect() as conn:
+        await _record_points(conn, user_id, lang, points, reason)
+        await conn.commit()
+
+
+async def credit_quick_match(user_id: int, lang: str, round_id: str, card_ids: set[int]) -> int:
+    """One first-try comprehension XP per eligible card per local study day."""
+    if not card_ids:
+        return 0
+    async with connect() as conn:
+        await conn.execute("BEGIN IMMEDIATE")
+        async with conn.execute(
+            """SELECT COUNT(*) FROM quick_match_credits q JOIN cards c ON c.id=q.card_id
+               WHERE q.round_id=? AND c.user_id=? AND c.target_lang=?""",
+            (round_id, user_id, lang),
+        ) as cur:
+            credited = (await cur.fetchone())[0]
+        if credited:
+            return credited
+        today = await _local_today(conn, user_id)
+        placeholders = ",".join("?" for _ in card_ids)
+        cur = await conn.execute(
+            f"""INSERT OR IGNORE INTO quick_match_credits (card_id, study_date, round_id)
+                SELECT id, ?, ? FROM cards
+                WHERE user_id=? AND target_lang=? AND suspended=0
+                  AND id IN ({placeholders})""",
+            (today, round_id, user_id, lang, *card_ids),
         )
-        # Earning XP is, by definition, study — record the active day in the SAME
-        # transaction so the 🔥 streak can NEVER lag behind XP, no matter which
-        # feature awarded it (review, lesson, tutor, reader comprehension, …).
-        # `_mark_study_day` resolves the user's local day and spends any freeze
-        # the gap needs, so XP earned as the first action of the day can't reset
-        # a streak the learner had shields for.
-        await _mark_study_day(db, user_id)
-        await db.commit()
+        xp = cur.rowcount
+        if xp:
+            await _record_points(conn, user_id, lang, xp, "quick_match")
+        await conn.commit()
+        return xp
 
 
 async def get_points_total(user_id: int, lang: str) -> int:

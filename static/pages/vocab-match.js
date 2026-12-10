@@ -1,4 +1,6 @@
 window.VocabMatch = (() => {
+  const SPRINT_SIZE = 12;
+
   function shuffle(items) {
     const result = [...items];
     for (let i = result.length - 1; i > 0; i--) {
@@ -8,36 +10,50 @@ window.VocabMatch = (() => {
     return result;
   }
 
-  function pairKey(text) {
-    return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  function normalized(text) {
+    return (text || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
   }
 
-  function mount(root, items) {
+  function mount(root, items, { award } = {}) {
     const unique = new Map();
-    for (const { target_text, source_text } of items) {
-      const target = pairKey(target_text || '');
-      const source = pairKey(source_text || '');
+    for (const item of items) {
+      const target = normalized(item.target_text);
+      const source = normalized(item.source_text);
       const key = JSON.stringify([target, source]);
       if (target && source && target !== source && !unique.has(key)) {
-        unique.set(key, { key, target, source, left: target_text, right: source_text });
+        unique.set(key, { target, source, item });
       }
     }
-    const all = [...unique.values()];
-    if (!all.length) {
-      root.textContent = 'Add some cards with a word and its meaning to start matching.';
+    const pool = [...unique.values()];
+    const playable = pool.filter(pair => pool.some(other => other.target !== pair.target && other.source !== pair.source));
+    if (!playable.length) {
+      root.textContent = 'Quick Match needs at least two different words and meanings.';
       return;
     }
     root.innerHTML = `
-      <p class="vm-instructions">Match each word to its meaning. Use 1–4 and A–D or tap the tiles.</p>
+      <div class="vm-stats">
+        <div><span>Score</span><strong class="vm-score">0</strong></div>
+        <div><span>Combo</span><strong class="vm-combo">0</strong></div>
+        <div><span>Time</span><strong class="vm-timer">0.0s</strong></div>
+      </div>
       <div class="vm-progress"></div>
+      <progress class="vm-progress-bar" aria-label="Sprint progress"></progress>
       <div class="vm-board"></div>
-      <div class="vm-feedback" role="status"></div>
-      <div class="vm-actions"></div>`;
-    const progress = root.querySelector('.vm-progress');
-    const board = root.querySelector('.vm-board');
-    const feedback = root.querySelector('.vm-feedback');
-    const actions = root.querySelector('.vm-actions');
-    let pending, total, matched, errors, missed, startedAt, active, selected;
+      <p class="vm-feedback" role="status"></p>
+      <div class="vm-actions"></div>
+      ${award ? '<p class="vm-instructions">Earn 1 XP per first-try card each study day.</p>' : ''}`;
+    const get = name => root.querySelector('.vm-' + name);
+    const progress = get('progress');
+    const progressBar = get('progress-bar');
+    const board = get('board');
+    const feedback = get('feedback');
+    const actions = get('actions');
+    const timer = get('timer');
+
+    let pending = shuffle(playable);
+    let sprint, missed, firstAnswers, index, combo, bestCombo, score, startedAt, ticker, advance;
+    let roundId, locked, buttons;
+    const personalBests = new Map();
 
     function action(label, fn) {
       const button = document.createElement('button');
@@ -48,106 +64,164 @@ window.VocabMatch = (() => {
       return button;
     }
 
-    function start(pairs) {
-      pending = shuffle(pairs);
-      total = pairs.length;
-      matched = errors = 0;
+    function paintProgress() {
+      get('score').textContent = score.toLocaleString();
+      get('combo').textContent = combo ? `×${combo}` : '0';
+      get('combo').classList.toggle('vm-combo-active', combo > 1);
+      progress.textContent = `${index} / ${sprint.length} matched`;
+      progressBar.max = sprint.length;
+      progressBar.value = index;
+    }
+
+    function start(words) {
+      sprint = words;
+      index = score = combo = bestCombo = 0;
       missed = new Set();
-      startedAt = null;
+      firstAnswers = [];
+      roundId = award ? crypto.randomUUID() : null;
+      startedAt = performance.now();
+      timer.textContent = '0.0s';
+      ticker = setInterval(() => { timer.textContent = elapsed().toFixed(1) + 's'; }, 150);
       actions.replaceChildren();
-      nextBoard();
+      showQuestion();
     }
 
-    function nextBoard() {
-      const groups = [];
-      const left = new Set();
-      const right = new Set();
-      pending = pending.filter(pair => {
-        // Homographs and identical glosses can appear later in the same run.
-        if (groups.length >= 4 || left.has(pair.target) || right.has(pair.source)) return true;
-        groups.push(pair);
-        left.add(pair.target);
-        right.add(pair.source);
-        return false;
+    function elapsed() {
+      return (performance.now() - startedAt) / 1000;
+    }
+
+    function showQuestion() {
+      paintProgress();
+      const pair = sprint[index];
+      if (!pair) {
+        finish();
+        return;
+      }
+      locked = false;
+      feedback.textContent = '';
+      board.innerHTML = `
+        <div class="vm-prompt"><span>Match the meaning</span><strong></strong></div>
+        <div class="vm-options"></div>`;
+      board.querySelector('.vm-prompt strong').textContent = pair.item.target_text;
+      const meanings = new Set([pair.source]);
+      const choices = [pair];
+      for (const other of shuffle(pool)) {
+        if (other.target !== pair.target && !meanings.has(other.source)) {
+          choices.push(other);
+          meanings.add(other.source);
+          if (choices.length === 4) break;
+        }
+      }
+      buttons = shuffle(choices).map((choice, optionIndex) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'vm-tile';
+        button.setAttribute('aria-keyshortcuts', String(optionIndex + 1));
+        const key = document.createElement('kbd');
+        key.setAttribute('aria-hidden', 'true');
+        key.textContent = String(optionIndex + 1);
+        button.append(key, document.createTextNode(choice.item.source_text));
+        button.onclick = () => choose(button, pair, choice);
+        return button;
       });
-      active = new Map();
-      selected = null;
-      updateProgress();
-      board.replaceChildren();
-      if (!groups.length) {
-        const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-        feedback.textContent = `${total} matched in ${seconds}s · ${errors} ${errors === 1 ? 'miss' : 'misses'}`;
-        if (missed.size) action('Retry missed words', () => start([...missed]));
-        action('Match all again', () => start(all));
-        actions.querySelector('button')?.focus();
+      board.querySelector('.vm-options').append(...buttons);
+      buttons[0].focus({ preventScroll: true });
+    }
+
+    function choose(button, pair, choice) {
+      if (locked || button.disabled) return;
+      const firstTry = !missed.has(pair);
+      if (firstTry && award) firstAnswers.push({ prompt_id: pair.item.card_id, answer_id: choice.item.card_id });
+      if (choice !== pair) {
+        combo = 0;
+        missed.add(pair);
+        button.disabled = true;
+        button.classList.add('vm-wrong');
+        feedback.textContent = 'Try another meaning.';
+        paintProgress();
+        buttons.find(option => !option.disabled)?.focus({ preventScroll: true });
         return;
       }
-      for (const [side, pairs, keys] of [['left', groups, '1234'], ['right', shuffle(groups), 'abcd']]) {
-        const column = document.createElement('div');
-        column.className = 'vm-column';
-        pairs.forEach((pair, index) => {
-          const key = keys[index];
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'vm-tile';
-          button.setAttribute('aria-keyshortcuts', key.toUpperCase());
-          button.setAttribute('aria-pressed', 'false');
-          const shortcut = document.createElement('kbd');
-          shortcut.setAttribute('aria-hidden', 'true');
-          shortcut.textContent = key.toUpperCase();
-          button.append(shortcut, document.createTextNode(pair[side]));
-          const tile = { pair, side, button };
-          button.onclick = () => choose(tile);
-          active.set(key, tile);
-          column.append(button);
-        });
-        board.append(column);
+      locked = true;
+      buttons.forEach(option => { option.disabled = true; });
+      button.classList.add('vm-correct');
+      if (firstTry) combo++;
+      bestCombo = Math.max(bestCombo, combo);
+      const gain = firstTry ? 100 + Math.min(combo - 1, 5) * 20 : 40;
+      score += gain;
+      index++;
+      feedback.textContent = combo > 1 ? `+${gain} · ×${combo} combo` : `+${gain}`;
+      paintProgress();
+      advance = setTimeout(showQuestion, 220);
+    }
+
+    function finish() {
+      clearInterval(ticker);
+      const seconds = elapsed();
+      timer.textContent = seconds.toFixed(1) + 's';
+      const firstTry = sprint.length - missed.size;
+      const previous = personalBests.get(sprint.length);
+      const isBest = !previous || score > previous.score || (score === previous.score && seconds < previous.seconds);
+      if (isBest) personalBests.set(sprint.length, { score, seconds });
+      board.innerHTML = `
+        <div class="vm-finish">
+          <h3>Sprint complete</h3>
+          <div><strong>${firstTry}/${sprint.length}</strong> first try · <strong>×${bestCombo}</strong> best combo</div>
+          ${previous && isBest ? '<div class="vm-new-best">Best sprint this session</div>' : ''}
+        </div>`;
+      feedback.textContent = '';
+      const upcoming = Math.min(SPRINT_SIZE, pending.length);
+      if (upcoming) action(`Next ${upcoming} ${upcoming === 1 ? 'word' : 'words'}`, nextSprint);
+      if (missed.size) action('Retry missed words', () => start(shuffle([...missed])));
+      if (!pending.length) action('New run', () => {
+        pending = shuffle(playable);
+        nextSprint();
+      });
+      actions.querySelector('button')?.focus({ preventScroll: true });
+      if (award) {
+        const result = document.createElement('p');
+        result.className = 'vm-xp';
+        result.setAttribute('role', 'status');
+        board.append(result);
+        const completed = { round_id: roundId, first_answers: firstAnswers };
+        async function saveReward() {
+          result.textContent = 'Saving XP…';
+          try {
+            const xp = await award(completed);
+            result.textContent = xp ? `+${xp} comprehension XP` : '0 new XP';
+          } catch {
+            result.textContent = 'XP could not be saved. ';
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'vm-retry-xp';
+            retry.textContent = 'Retry';
+            retry.onclick = saveReward;
+            result.append(retry);
+          }
+        }
+        saveReward();
       }
-      board.querySelector('button')?.focus();
     }
 
-    function updateProgress() {
-      progress.textContent = `${matched} / ${total} matched · ${errors} ${errors === 1 ? 'miss' : 'misses'}`;
+    function nextSprint() {
+      start(pending.splice(0, SPRINT_SIZE));
     }
 
-    function select(tile) {
-      selected?.button.setAttribute('aria-pressed', 'false');
-      selected = tile;
-      tile?.button.setAttribute('aria-pressed', 'true');
-    }
-
-    function choose(tile) {
-      if (tile.button.disabled) return;
-      startedAt ??= performance.now();
-      if (!selected || selected.side === tile.side) {
-        select(selected === tile ? null : tile);
-        return;
-      }
-      const first = selected;
-      select(null);
-      if (first.pair === tile.pair) {
-        matched++;
-        first.button.disabled = tile.button.disabled = true;
-        feedback.textContent = 'Match.';
-        if (board.querySelector('button:enabled')) board.querySelector('button:enabled').focus();
-        else nextBoard();
-      } else {
-        errors++;
-        missed.add(first.pair);
-        missed.add(tile.pair);
-        feedback.textContent = 'Try another pair.';
-      }
-      updateProgress();
-    }
-
-    root.onkeydown = event => {
-      const tile = active.get(event.key.toLowerCase());
-      if (!tile || event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
+    function onKey(event) {
+      if (!/^[1-4]$/.test(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
+      const option = buttons?.[Number(event.key) - 1];
+      if (!option || option.disabled || locked) return;
       event.preventDefault();
-      event.stopPropagation();
-      choose(tile);
+      option.click();
+    }
+
+    root.addEventListener('keydown', onKey);
+    nextSprint();
+    return () => {
+      clearInterval(ticker);
+      clearTimeout(advance);
+      root.removeEventListener('keydown', onKey);
     };
-    start(all);
   }
 
   return { mount };

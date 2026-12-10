@@ -29,7 +29,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import UUID4, BaseModel, Field, ValidationError
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -2706,6 +2706,31 @@ async def get_all_faces(label_id: int | None = None, label_ids: str | None = Non
     return {"cards": faces, "count": len(faces)}
 
 
+class QuickMatchAnswer(BaseModel):
+    prompt_id: int = Field(gt=0, le=2**63 - 1)
+    answer_id: int = Field(gt=0, le=2**63 - 1)
+
+
+class QuickMatchResult(BaseModel):
+    lang: str
+    round_id: UUID4
+    first_answers: list[QuickMatchAnswer] = Field(min_length=1, max_length=24)
+
+
+@app.post("/api/cards/quick-match")
+@limiter.limit("30/minute")
+async def score_quick_match(request: Request, result: QuickMatchResult,
+                            user: dict = Depends(current_user)):
+    if result.lang not in translation.LANG_INFO:
+        raise HTTPException(400, "Unsupported study language.")
+    first_guesses = {}
+    for answer in result.first_answers:
+        first_guesses.setdefault(answer.prompt_id, answer.answer_id)
+    correct_ids = {prompt for prompt, guess in first_guesses.items() if prompt == guess}
+    xp = await db.credit_quick_match(user["id"], result.lang, str(result.round_id), correct_ids)
+    return {"xp": xp}
+
+
 @app.get("/api/cards/page")
 async def get_cards_page(
     offset: int = 0,
@@ -4816,7 +4841,7 @@ async def textbook_study_audio(request: Request, textbook_id: int, unit_number: 
         lang = book["lang"]
         cache_key = f"{lang}\n{text}".encode()
     etag = '"' + hashlib.sha256(cache_key).hexdigest() + '"'
-    headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+    headers = {"Cache-Control": "private, no-cache", "ETag": etag, "Accept-Ranges": "bytes"}
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
     if data is None:
@@ -4824,6 +4849,22 @@ async def textbook_study_audio(request: Request, textbook_id: int, unit_number: 
             data = await audio.generate(text, lang)
         except Exception as exc:
             raise HTTPException(502, "Could not generate audio. Try again.") from exc
+    # Media players use single byte ranges to seek and to resume full stories.
+    if request.headers.get("if-range", etag) == etag:
+        byte_range = re.fullmatch(r"bytes=(\d{0,16})-(\d{0,16})", request.headers.get("range", ""))
+        if byte_range and any(byte_range.groups()):
+            first, last = byte_range.groups()
+            length = len(data)
+            if first:
+                start = int(first)
+                end = min(int(last) if last else length - 1, length - 1)
+            else:
+                start = max(0, length - int(last))
+                end = length - 1
+            if start > end:
+                return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{length}"})
+            headers["Content-Range"] = f"bytes {start}-{end}/{length}"
+            return Response(data[start:end + 1], status_code=206, media_type="audio/mpeg", headers=headers)
     return Response(data, media_type="audio/mpeg", headers=headers)
 
 

@@ -10,6 +10,7 @@
 .tsp-study h2 { margin: 0 0 8px; font-size: 1.2rem; }
 .tsp-study p { margin: 8px 0; }
 .tsp-study .tb-row-actions { justify-content: start; }
+.tsp-study [hidden] { display: none; }
 .tsp-file { display: inline-block; cursor: pointer; }
 .tsp-import input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .tsp-import:focus-within .tsp-file { outline: 2px solid var(--primary); outline-offset: 3px; }
@@ -19,17 +20,66 @@
 .tsp-vocab li { display: grid; grid-template-columns: minmax(105px, 2fr) minmax(135px, 3fr); gap: 8px; padding: 10px 4px; border-top: 1px solid var(--border); }
 .tsp-target { font-size: 1.15em; font-weight: 600; }
 .tsp-romanization, .tsp-muted { display: block; color: var(--text-muted); font-size: .85rem; }
-.tsp-prompt { font-size: clamp(1.3rem, 3vw, 1.7rem); font-weight: 600; line-height: 1.55; }
-.tsp-blank { display: inline-block; text-align: center; min-width: 2.5em; margin: 0 .15em; color: var(--primary); border-bottom: 2px solid currentColor; }
 .tsp-answer { display: block; margin: 12px 0; }
 .tsp-answer input, .tsp-answer textarea { margin-top: 5px; }
 .tsp-feedback { margin: 12px 0 0; font-weight: 600; }
 .tsp-feedback:empty { margin: 0; }
-.tsp-choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
-.tsp-choices button { min-height: 38px; font-size: .9rem; }
-.tsp-audio { display: block; width: 100%; max-width: 430px; margin-top: 12px; }
-.tsp-story-text { white-space: pre-line; }
-.tsp-grammar { margin: 0; }
+
+.tsp-listen-player { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-alt); }
+.tsp-listen-controls, .tsp-caption-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 12px; }
+.tsp-listen-controls .tb-btn { min-height: 39px; }
+.tsp-speed, .tsp-caption-controls > label, .tsp-listen-controls > label, .tsp-worksheet-head label {
+  font-size: .83rem; color: var(--text-muted);
+}
+.tsp-listen-controls select, .tsp-caption-controls select { display: block; margin-top: 3px; min-height: 38px; padding: 6px 8px; }
+.tsp-audio { display: block; width: 100%; max-width: 550px; }
+#tsp-audio-status:empty { display: none; }
+.tsp-listen-heading {
+  display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 14px 0 8px;
+}
+.tsp-listen-heading h3 { margin: 0; font-size: 1rem; }
+.tsp-english-control { display: inline-flex; align-items: center; gap: 4px; min-height: 38px; }
+.tsp-sentences { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--border); }
+.tsp-sentence { display: flex; align-items: start; gap: 10px; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+.tsp-sentence.is-current { background: var(--primary-soft); }
+.tsp-play-sentence {
+  display: grid; place-items: center; border: 1px solid var(--border); background: var(--surface);
+  color: var(--primary); border-radius: 9px; cursor: pointer; width: 42px; min-height: 40px; flex: 0 0 42px;
+}
+.tsp-play-sentence:hover, .tsp-sentence.is-current .tsp-play-sentence {
+  background: var(--primary); border-color: var(--primary); color: var(--on-primary);
+}
+.tsp-sentence-content { flex: 1; min-width: 0; align-self: center; overflow-wrap: anywhere; }
+.tsp-sentence-content p { margin: 2px 0; }
+.tsp-line-text { font-size: 1.12rem; line-height: 1.5; }
+.tsp-line-english { font-size: .91rem; }
+.tsp-listen-practice, .tsp-grammar-notes { margin-top: 15px; border-top: 1px solid var(--border); padding-top: 12px; }
+.tsp-listen-practice summary, .tsp-grammar-notes summary { cursor: pointer; font-weight: 600; }
+.tsp-listen-practice .tsp-listen-controls { margin-top: 10px; }
+.tsp-listen-reference { padding: 6px 10px; margin-top: 8px; border-inline-start: 3px solid var(--primary); background: var(--surface-alt); }
+
+.tsp-worksheet-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
+.tsp-worksheet-head label { display: inline-flex; align-items: center; gap: 4px; }
+.tsp-worksheet { max-height: min(43vh, 390px); min-height: 160px; overflow: auto; overscroll-behavior-y: contain; }
+.tsp-worksheet, .tsp-grammar-prompt { border: 1px solid var(--border); border-radius: 11px; padding: 8px; background: var(--surface-alt); }
+.tsp-grammar-prompt:empty { display: none; }
+.tsp-workbook-line { padding: 6px 8px; border-radius: 8px; border-left: 3px solid transparent; }
+.tsp-workbook-line.is-active { background: var(--surface); border-left-color: var(--primary); }
+.tsp-workbook-line .tsp-workbook-text { margin: 0; font-size: clamp(1.1rem, 3.5vw, 1.35rem); line-height: 1.9; }
+.tsp-workbook-line .tsp-hint-line { margin: 2px 0 0; color: var(--text-muted); display: none; font-size: .84rem; }
+.tsp-worksheet.shows-english .tsp-hint-line { display: block; }
+.tsp-workbook-line .tsp-grammar-hint { margin: 0 0 7px; }
+.tsp-passage-section { margin: 5px 8px; color: var(--text-muted); font-size: .85rem; }
+.tsp-inline-blank {
+  display: inline-block; vertical-align: baseline; min-width: 2rem; min-height: 1.7rem; padding: 0 .2rem;
+  margin: 0 .1rem; font: inherit; font-size: .79em; text-align: center; color: var(--primary);
+  background: transparent; border: 0; border-bottom: 2px solid currentColor; border-radius: 4px 4px 0 0; cursor: pointer;
+}
+.tsp-inline-blank[aria-current="step"] { background: var(--primary); color: var(--on-primary); border-bottom-color: var(--primary); }
+.tsp-inline-blank.is-filled { color: var(--primary); background: var(--primary-soft); border-color: transparent; cursor: default; }
+.tsp-inline-blank.is-missed { color: var(--text); background: var(--surface-alt); border-color: var(--border); }
+.tsp-workbook-actions { flex-wrap: wrap; }
+.tsp-grammar { margin: 12px 0 0; }
 .tsp-grammar > div + div { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .tsp-grammar dt { font-weight: 700; font-size: 1.15rem; }
 .tsp-grammar dd { margin: 6px 0 0; }
