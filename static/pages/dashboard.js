@@ -275,15 +275,8 @@
     }
   }
 
-  async function loadStreak() {
-    try {
-      const d = await fetch('/api/streak').then(r => r.json());
-      if (window.renderHeaderStats) window.renderHeaderStats(d.streak || 0, d.points || 0);
-    } catch {}
-  }
 
   (async () => {
     await loadLanguages();
-    loadStreak();
     loadDashboard();
   })();

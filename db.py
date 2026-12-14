@@ -949,6 +949,15 @@ async def count_cards(user_id: int) -> int:
             return row[0] if row else 0
 
 
+async def get_settings_map(user_id: int) -> dict[str, str]:
+    """Private settings snapshot. Only expose explicitly selected fields to clients."""
+    async with connect() as db:
+        async with db.execute(
+            "SELECT key, value FROM user_settings WHERE user_id=?", (user_id,)
+        ) as cur:
+            return dict(await cur.fetchall())
+
+
 async def get_setting(user_id: int, key: str, default=None):
     async with connect() as db:
         async with db.execute(
@@ -1025,14 +1034,17 @@ async def get_admin_dashboard_stats() -> dict:
             async for uid, sdate in cur:
                 _dates_by_user.setdefault(uid, []).append(sdate)
         async with db.execute(
-            "SELECT user_id, value FROM user_settings WHERE key='timezone'"
+            "SELECT user_id, key, value FROM user_settings "
+            "WHERE key IN ('timezone', 'protected_streak_start')"
         ) as cur:
-            _tz_by_user = {uid: tz async for uid, tz in cur}
+            prefs = {(uid, key): value async for uid, key, value in cur}
         from datetime import date as _date
         for u in users:
             _today = _date.fromisoformat(
-                local_today_str(_tz_by_user.get(u["id"], DEFAULT_TIMEZONE)))
-            u["streak"] = _streak_from_dates(_dates_by_user.get(u["id"], []), _today)
+                local_today_str(prefs.get((u["id"], "timezone"))))
+            u["streak"] = _streak_from_dates(
+                _dates_by_user.get(u["id"], []), _today,
+                prefs.get((u["id"], "protected_streak_start")))
 
         # ── DAU / WAU / MAU (deliberately UTC — a global activity metric, not a
         #    per-learner day) ──
@@ -1953,11 +1965,12 @@ async def get_audio(user_id: int, card_id: int) -> bytes | None:
             return row[0] if row else None
 
 
-async def set_audio(user_id: int, card_id: int, data: bytes):
+async def set_audio(user_id: int, card_id: int, data: bytes, target_text: str):
+    """An edit during lazy synthesis must win over the old recording."""
     async with connect() as db:
         await db.execute(
-            "UPDATE cards SET audio_data=? WHERE id=? AND user_id=?",
-            (data, card_id, user_id),
+            "UPDATE cards SET audio_data=? WHERE id=? AND user_id=? AND target_text=?",
+            (data, card_id, user_id, target_text),
         )
         await db.commit()
 
@@ -2821,6 +2834,34 @@ async def get_course_vocab(user_id: int, course_id: int) -> list[dict]:
                     "lesson_num": l["lesson_num"],
                 })
     return out
+
+
+async def next_study_lesson(user_id: int, target_lang: str) -> dict | None:
+    """First playable lesson in map order, preferring non-foundations on Home.
+
+    Every track's first incomplete lesson is available. No need to read the
+    full course, its queue, concept counts or the content of past lessons.
+    """
+    async with connect() as conn:
+        conn.row_factory = aiosqlite.Row
+        async with conn.execute(
+            """SELECT l.id, l.title, u.title AS unit
+               FROM course_lessons l LEFT JOIN course_units u ON u.id=l.unit_id
+               WHERE l.course_id=(
+                   SELECT id FROM courses WHERE user_id=? AND target_lang=? AND status='active'
+                   ORDER BY created_at DESC LIMIT 1
+               ) AND l.completed_at IS NULL
+               ORDER BY CASE WHEN u.theme='foundations' THEN 3
+                             WHEN l.unit_id IS NULL THEN 2
+                             WHEN u.theme='textbook' THEN 1 ELSE 0 END,
+                        CASE WHEN u.theme='textbook' THEN COALESCE(u.textbook_id, 0) ELSE 0 END,
+                        CASE WHEN u.theme='textbook' THEN COALESCE(u.chapter_idx, 9999) ELSE 0 END,
+                        u.idx, l.lesson_num
+               LIMIT 1""",
+            (user_id, target_lang),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
 
 
 async def get_active_course(user_id: int, target_lang: str) -> dict | None:
@@ -4434,10 +4475,13 @@ async def user_today(user_id: int) -> str:
         return await _local_today(db, user_id)
 
 
-def _streak_from_dates(dates_desc: list[str], today=None) -> int:
+def _streak_from_dates(dates_desc: list[str], today=None, protected_start=None) -> int:
     """Count the current streak (consecutive days ending today or yesterday)
     from a DESC-sorted list of ISO date strings. Pure — shared by get_streak and
     the admin dashboard so they can never compute the streak differently."""
+    if protected_start:
+        # Pause across gaps. The activity PK already deduplicates offline syncs.
+        return max(1, sum(day >= protected_start for day in dates_desc))
     if not dates_desc:
         return 0
     from datetime import date, timedelta
@@ -4473,13 +4517,18 @@ async def get_streak(user_id: int) -> int:
     """
     from datetime import date
     async with connect() as db:
-        today = await _local_today(db, user_id)
+        async with db.execute(
+            "SELECT key, value FROM user_settings WHERE user_id=? "
+            "AND key IN ('timezone', 'protected_streak_start')", (user_id,)
+        ) as cur:
+            prefs = dict(await cur.fetchall())
+        today = local_today_str(prefs.get("timezone"))
         async with db.execute(
             "SELECT study_date FROM study_activity WHERE user_id=? ORDER BY study_date DESC",
             (user_id,),
         ) as cur:
             rows = [r[0] async for r in cur]
-    return _streak_from_dates(rows, date.fromisoformat(today))
+    return _streak_from_dates(rows, date.fromisoformat(today), prefs.get("protected_streak_start"))
 
 
 async def _bridge_streak_gap(conn, user_id: int, today: str) -> int:
@@ -4513,6 +4562,12 @@ async def _bridge_streak_gap(conn, user_id: int, today: str) -> int:
     gap = (today_d - prev_d).days - 1        # missed days strictly between
     if gap <= 0:
         return 0
+    async with conn.execute(
+        "SELECT 1 FROM user_settings WHERE user_id=? AND key='protected_streak_start'",
+        (user_id,),
+    ) as cur:
+        if await cur.fetchone():
+            return 0
     freezes = await _settings_int(conn, user_id, "streak_freezes")
     if freezes < gap:
         return 0
@@ -4592,6 +4647,11 @@ async def set_streak(user_id: int, days: int) -> int:
     days = max(0, int(days))
     async with connect() as db:
         today = date.fromisoformat(await _local_today(db, user_id))
+        # A manual adjustment also moves the start of a protected run.
+        await db.execute(
+            "UPDATE user_settings SET value=? WHERE user_id=? AND key='protected_streak_start'",
+            ((today - timedelta(days=max(0, days - 1))).isoformat(), user_id),
+        )
         # Ensure the streak window is present.
         if days:
             await db.executemany(

@@ -1,11 +1,8 @@
 
   // ── SVG icons ─────────────────────────────────────────────────────────────
   const ICONS = {
-    pencil:   '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
-    trash:    '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
     volume:   '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
     note:     '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;vertical-align:-2px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
-    bookmark: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
   };
 
   // ── State ─────────────────────────────────────────────────────────────────
@@ -20,10 +17,8 @@
   const reviewedFaces = new Set();   // unique card-faces graded this session
   let revealed = false;
   let _duePoller = null;   // setInterval handle; non-null only on caughtup/done screens
-  let currentAudio = null;
   let isOnline = navigator.onLine;
   let allLabels = [];
-  let allCards = [];
   let filterLabelId = null;
   let filterPicker = null;
   let inlinePicker = null;
@@ -101,11 +96,14 @@
       req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error);
     });
   }
-  async function idbClear(store) {
+  async function cacheDueCards(cards) {
     const db = await idb();
     return new Promise((res, rej) => {
-      const tx = db.transaction(store, 'readwrite');
-      tx.objectStore(store).clear();
+      // Replace the snapshot atomically, including an empty queue.
+      const tx = db.transaction('cards', 'readwrite');
+      const store = tx.objectStore('cards');
+      store.clear();
+      for (const card of cards) store.put({ ...card, id: `${card.card_id}-${card.face}` });
       tx.oncomplete = res; tx.onerror = () => rej(tx.error);
     });
   }
@@ -131,30 +129,9 @@
     });
   }
 
-  // ── Local XP tracking (drives the home XP ring instantly, even offline) ───
-  // The daily-goal ring on the home page depends on the server's points_today,
-  // which needs a round trip (and is unreachable offline). Flashcard reviews
-  // are the one XP-earning action that works fully offline, so we mirror the
-  // server's award amounts into localStorage the instant a review happens;
-  // today.html takes max(serverPointsToday, this) so the ring never lags
-  // behind what the learner just did on this device.
-  const LOCAL_XP_KEY = 'xpLocalToday';
-  // The learner's LOCAL day — the same boundary the server now uses for the XP
-  // ring and the streak. (This used to be the UTC date, which rolls over at 5pm
-  // in California, so the ring reset itself mid-afternoon.)
-  function _localDateStr() {
-    const d = new Date();
-    const p = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  }
   function bumpLocalXp(amount) {
-    if (!amount) return;
-    let cur = null;
-    try { cur = JSON.parse(localStorage.getItem(LOCAL_XP_KEY) || 'null'); } catch {}
-    const today = _localDateStr();
-    if (!cur || cur.date !== today) cur = { date: today, xp: 0 };
-    cur.xp += amount;
-    try { localStorage.setItem(LOCAL_XP_KEY, JSON.stringify(cur)); } catch {}
+    const xp = CantoShell.dailyValue('xpLocalToday')?.xp || 0;
+    CantoShell.saveDailyValue('xpLocalToday', { xp: xp + amount });
   }
 
   // ── Offline / sync bar ────────────────────────────────────────────────────
@@ -179,7 +156,7 @@
   // train at night and reconnecting next morning silently lost that day.
   async function queueReview(item, quality) {
     await idbPut('pending', {
-      card_id: item.card_id, quality, face: item.face, studied_on: _localDateStr(),
+      card_id: item.card_id, quality, face: item.face, studied_on: CantoShell.localDay(),
     });
     updateOfflineBar((await idbGetAllWithKeys('pending')).length);
   }
@@ -280,9 +257,7 @@
 
   function filterQuery() {
     const ids = [];
-    const deckLabel = _activeDeckId
-      ? (_myDecks.find(d => d.id === _activeDeckId) || {}).import_label_id
-      : null;
+    const deckLabel = _deckLabelId();
     if (deckLabel) ids.push(deckLabel);
     if (filterLabelId && filterLabelId !== deckLabel) ids.push(filterLabelId);
     if (!ids.length) return '';
@@ -300,12 +275,14 @@
     disposeMatch?.();
     disposeMatch = null;
     matchBody.replaceChildren();
+    warmReviewAudio();
   }
   matchDialog.addEventListener('close', closeMatch);
   matchOpen.addEventListener('click', async () => {
     matchRequest?.abort();
     const request = matchRequest = new AbortController();
     matchBody.textContent = 'Loading cards…';
+    CantoShell.clips.stop();
     matchDialog.showModal();
     try {
       const response = await fetch('/api/cards/all-faces' + filterQuery(), { signal: request.signal });
@@ -334,28 +311,20 @@
   });
 
   // ── Priority dots ─────────────────────────────────────────────────────────
-  function renderPriorityDots(priority, interactive, onChange) {
+  function renderPriorityDots(priority) {
     const wrap = document.createElement('div');
-    wrap.className = 'priority-dots' + (interactive ? ' interactive' : '');
+    wrap.className = 'priority-dots';
     wrap.title = `Priority: ${priority}/5`;
     for (let i = 1; i <= 5; i++) {
-      const dot = document.createElement('span');
+      const dot = document.createElement('button');
       dot.className = 'priority-dot' + (i <= priority ? ' filled' : '');
-      if (interactive && onChange) {
-        const level = i;
-        dot.onclick = () => onChange(level);
-      }
+      dot.setAttribute('aria-label', `Priority ${i} of 5`);
+      dot.setAttribute('aria-pressed', i === priority);
+      dot.onclick = () => setReviewPriority(i);
       wrap.appendChild(dot);
     }
     return wrap;
   }
-  function updatePriorityDots(container, priority) {
-    container.querySelectorAll('.priority-dot').forEach((dot, i) => {
-      dot.classList.toggle('filled', i + 1 <= priority);
-    });
-    container.title = `Priority: ${priority}/5`;
-  }
-
   // ── Boot ──────────────────────────────────────────────────────────────────
   async function loadLanguages() {
     try {
@@ -365,29 +334,8 @@
     langByCode = Object.fromEntries(languages.map(l => [l.code, l]));
   }
 
-
-  async function loadStreak() {
-    try {
-      const { streak, points } = await fetch('/api/streak').then(r => r.json());
-      if (window.renderHeaderStats) { window.renderHeaderStats(streak || 0, points || 0); return; }
-      const parts = [];
-      const _flame = `<svg viewBox="0 0 16 20" width="13" height="16" aria-hidden="true"><path fill="#f4702a" d="M8 0C5.5 3.5 3 6.5 3 10.5a5 5 0 0010 0c0-2-.9-3.8-1.8-4.8-.4 1.6-1.1 2.6-2 2.2.4-2.5.2-5.2-1.2-7.9z"/></svg>`;
-      const _star  = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path fill="#f0b429" d="M10 1l2.2 6.8H19l-5.6 4.1 2.1 6.6L10 14.4l-5.5 4.1 2.1-6.6L1 7.8h6.8z"/></svg>`;
-      const fmtN = n => n >= 10000 ? Math.round(n/1000)+'k' : n >= 1000 ? (n/1000).toFixed(1).replace(/\.0$/,'')+'k' : String(n);
-      const numSpan = n => { const s=fmtN(n),f=n.toLocaleString(); return s===f?s:`<span style="cursor:pointer" title="${f}" onclick="this.textContent=this.textContent==='${s}'?'${f}':'${s}'">${s}</span>`; };
-      const ic = n => `<span style="display:inline-flex;align-items:center;gap:3px">${n}</span>`;
-      if (streak > 0) parts.push(ic(`${numSpan(streak)} ${_flame}`));
-      if (points > 0) parts.push(ic(`${numSpan(points)} ${_star}`));
-      if (parts.length) {
-        document.querySelectorAll('.streak-display').forEach(el => {
-          el.innerHTML = parts.join('<span style="opacity:0.4;margin:0 4px">·</span>');
-          el.style.display = '';
-        });
-      }
-    } catch {}
-  }
-
   async function loadSession(mode = 'due') {
+    CantoShell.clips.stop();
     show('loading');
     if (isOnline) await syncPending();
     const pending = await idbGetAllWithKeys('pending');
@@ -397,7 +345,9 @@
     if (isOnline) {
       try {
         const url = (mode === 'all' ? '/api/cards/all-faces' : '/api/cards/due') + filterQuery();
-        const data = await fetch(url).then(r => r.json());
+        const response = await fetch(url);
+        if (!response.ok) throw new Error('Failed to fetch cards');
+        const data = await response.json();
         cards = data.cards;
         if (mode === 'due') {
           sessionStats = {
@@ -407,8 +357,7 @@
             daily_new_limit: data.daily_new_limit || settings.new_cards_per_day,
           };
           if (!filterLabelId && !_activeDeckId) {
-            await idbClear('cards');
-            for (const c of cards) await idbPut('cards', { ...c, id: `${c.card_id}-${c.face}` });
+            await cacheDueCards(cards).catch(() => showToast('Could not save cards for offline use.'));
           }
         }
       } catch {
@@ -505,6 +454,7 @@
       if (!isOnline || document.hidden) return;
       try {
         const url = '/api/cards/due-count' + filterQuery();
+        CantoShell.invalidate('due');
         const { count } = await fetch(url).then(r => r.json());
         if (count > 0) {
           stopDuePoller();
@@ -546,19 +496,28 @@
   }
 
   // ── Render card ───────────────────────────────────────────────────────────
+  function warmReviewAudio() {
+    if (isOnline && !matchDialog.open) {
+      for (const card of queue.slice(idx, idx + 2)) CantoShell.clips.warm('/api/audio/' + card.card_id);
+    }
+  }
+
   function showCard() {
     if (idx >= queue.length) { finishSession(); return; }
     const item = queue[idx];
     revealed = false;
-    stopAudio();
+    CantoShell.clips.stop();
     document.getElementById('card-answer').style.display = 'none';
     document.getElementById('pre-reveal').style.display = '';
     document.getElementById('post-reveal').style.display = 'none';
-    document.getElementById('card-meta-actions').style.display = 'none';
+    document.querySelector('.review-options').open = false;
+    document.getElementById('card-inline-edit').style.display = 'none';
+    document.getElementById('prompt-text').style.display = '';
+    warmReviewAudio();
     document.getElementById('ask-tutor-btn').style.display = '';   // restored after any inline edit
 
     const done = idx;
-    document.getElementById('progress-label').textContent = `${done} / ${total}`;
+    document.getElementById('progress-label').textContent = `Card ${done + 1} of ${total}`;
     document.getElementById('progress-fill').style.width = `${(done / total) * 100}%`;
 
     const isNew = !item.first_seen_date && item.repetitions === 0;
@@ -582,6 +541,7 @@
 
     const flagBtn = document.getElementById('tutor-flag-btn');
     flagBtn.classList.toggle('active', !!item.tutor_flag);
+    flagBtn.setAttribute('aria-pressed', !!item.tutor_flag);
 
     const promptEl = document.getElementById('prompt-text');
     promptEl.className = 'card-prompt-text';
@@ -599,10 +559,7 @@
     } else {
       // pronunciation face
       promptEl.classList.add('is-cantonese');
-      const audioBtn = document.createElement('button');
-      audioBtn.className = 'audio-btn';
-      audioBtn.innerHTML = `${ICONS.volume} Play`;
-      audioBtn.onclick = () => playCardAudio(item.card_id, audioBtn);
+      const audioBtn = cardPlayButton(item.card_id);
       const audioControls = document.createElement('div');
       audioControls.className = 'audio-card-controls';
       audioControls.appendChild(audioBtn);
@@ -633,7 +590,7 @@
 
   // ── Reveal ────────────────────────────────────────────────────────────────
   function revealCard(silent) {
-    if (revealed) return;
+    if (revealed || !queue[idx]) return;
     revealed = true;
     const item = queue[idx];
     const langCode = item.target_lang || 'yue';
@@ -673,10 +630,7 @@
           rEl.className = 'answer-value jyutping'; rEl.textContent = item.romanization;
           row.appendChild(rEl);
         }
-        const audioBtn = document.createElement('button');
-        audioBtn.className = 'audio-btn'; audioBtn.style.marginTop = '6px';
-        audioBtn.innerHTML = `${ICONS.volume} Play`;
-        audioBtn.onclick = () => playCardAudio(item.card_id, audioBtn);
+        const audioBtn = cardPlayButton(item.card_id);
         row.appendChild(audioBtn);
       }
       answerEl.appendChild(row);
@@ -718,31 +672,25 @@
     answerEl.style.display = 'flex';
     document.getElementById('pre-reveal').style.display = 'none';
     document.getElementById('post-reveal').style.display = '';
-    document.getElementById('card-meta-actions').style.display = 'flex';
     updateMetaActions();
 
     if (!silent && item.face !== 'pronunciation') {
-      const dummyBtn = { classList: { add: () => {}, remove: () => {} } };
-      setTimeout(() => playCardAudio(item.card_id, dummyBtn), 300);
+      playAnswer(item.card_id, answerEl.querySelector('.audio-btn'));
     }
   }
 
   function _refreshCardDisplay() {
     const wasRevealed = revealed;
     showCard();
-    if (wasRevealed) revealCard(true);
+    if (wasRevealed && queue[idx]) revealCard(true);
   }
 
   function updateMetaActions() {
     const item = queue[idx];
     if (!item) return;
-    const btn = document.getElementById('meta-tutor-btn');
-    btn.classList.toggle('active', !!item.tutor_flag);
-    btn.innerHTML = `${ICONS.bookmark} ${item.tutor_flag ? 'Flagged for tutor' : 'Flag for tutor'}`;
-
     const dotsWrap = document.getElementById('review-priority-dots');
     dotsWrap.innerHTML = '';
-    dotsWrap.appendChild(renderPriorityDots(item.priority || 3, true, setReviewPriority));
+    dotsWrap.appendChild(renderPriorityDots(item.priority || 3));
 
     document.getElementById('meta-suspend-btn').style.display = item.priority === 1 ? '' : 'none';
   }
@@ -757,14 +705,27 @@
       });
       if (!res.ok) throw new Error();
       queue.forEach(q => { if (q.card_id === item.card_id) q.priority = level; });
-      const headerDots = document.getElementById('card-priority-dots').querySelector('.priority-dots');
-      if (headerDots) updatePriorityDots(headerDots, level);
       updateMetaActions();
     } catch { showToast('Failed to update priority.'); }
   }
 
   // ── Rate ──────────────────────────────────────────────────────────────────
+  let grading = false;
   async function rate(quality) {
+    if (grading || !revealed || !queue[idx]) return;
+    grading = true;
+    CantoShell.clips.stop();
+    const buttons = document.querySelectorAll('.rating-btn');
+    buttons.forEach(btn => btn.disabled = true);
+    try {
+      await submitRating(quality);
+    } finally {
+      grading = false;
+      buttons.forEach(btn => btn.disabled = false);
+    }
+  }
+
+  async function submitRating(quality) {
     const item = queue[idx];
     let state = null;
     // Mirrors the server's award in main.py review_card (5 good / 7 easy) so
@@ -776,10 +737,12 @@
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ quality, face: item.face }),
         });
-        if (res.ok) {
-          state = await res.json();
-          if (state.xp > 0) { showXpPop(state.xp); bumpLocalXp(state.xp); }
+        if (!res.ok) {
+          showToast('Review could not be saved. Try again.');
+          return;
         }
+        state = await res.json();
+        if (state.xp > 0) { showXpPop(state.xp); bumpLocalXp(state.xp); }
       } catch {
         isOnline = false;
         await queueReview(item, quality);
@@ -789,6 +752,7 @@
       await queueReview(item, quality);
       if (expectedXp > 0) { showXpPop(expectedXp); bumpLocalXp(expectedXp); }
     }
+    if (queue[idx] !== item) return;
     reviewedFaces.add(`${item.card_id}-${item.face}`);
     if (_activeDeckId) _recordDeckSeen(_activeDeckId, item.card_id);
     idx++;
@@ -824,7 +788,7 @@
   }
 
   function finishSession() {
-    stopAudio();
+    CantoShell.clips.stop();
     show('done');
     const n = reviewedFaces.size || total;
     document.getElementById('done-msg').textContent =
@@ -853,7 +817,9 @@
       });
       if (!res.ok) throw new Error();
       queue.forEach(q => { if (q.card_id === item.card_id) q.tutor_flag = newVal ? 1 : 0; });
+      if (queue[idx] !== item) return;
       document.getElementById('tutor-flag-btn').classList.toggle('active', newVal);
+      document.getElementById('tutor-flag-btn').setAttribute('aria-pressed', newVal);
       updateMetaActions();
       showToast(newVal ? 'Flagged for tutor review.' : 'Flag removed.');
     } catch { showToast('Failed to update flag.'); }
@@ -893,387 +859,23 @@
   }
 
   // ── Audio ─────────────────────────────────────────────────────────────────
-  function playCardAudio(cardId, btn, isRetry) {
-    stopAudio();
-    const url = `/api/audio/${cardId}`;
-    // Volume boost (Settings). Plays the decoded bytes through the gain graph
-    // and leaves the <audio> element alone, so any failure — no boost, sleeping
-    // graph, fetch or decode error — falls through to ordinary playback below.
-    if (!isRetry) {
-      let boosted = null;
-      try { boosted = CantoShell.playBoosted(url, () => btn.classList.remove('playing')); } catch {}
-      if (boosted) {
-        btn.classList.add('playing');
-        boosted.catch(() => { btn.classList.remove('playing'); playCardAudio(cardId, btn, true); });
-        return;
-      }
-    }
-    const el = new Audio(url);
-    currentAudio = el;
-    btn.classList.add('playing');
-    btn.classList.remove('audio-dead');
-    btn.disabled = false;
-    el.onended = () => btn.classList.remove('playing');
-    el.play().catch(err => {
-      // Without this the button stays stuck in its 'playing' state forever
-      // (onended never fires) and the failure is invisible.
-      btn.classList.remove('playing');
-      if (err && err.name === 'NotAllowedError') return;   // autoplay policy
-      // A card's audio is synthesised lazily on first play, so the first
-      // request can fail transiently upstream. Give it one more go.
-      if (!isRetry && currentAudio === el) {
-        setTimeout(() => {
-          if (currentAudio === el) playCardAudio(cardId, btn, true);
-        }, 600);
-        return;
-      }
-      // Out of retries: show the button as dead instead of leaving a live-looking
-      // control that silently does nothing every time it's tapped.
-      btn.classList.add('audio-dead');
-      btn.disabled = true;
-      btn.title = "Audio isn't available for this card right now";
+  function cardPlayButton(cardId) {
+    const btn = document.createElement('button');
+    btn.className = 'audio-btn';
+    btn.innerHTML = ICONS.volume + ' Play';
+    btn.onclick = () => playAnswer(cardId, btn);
+    return btn;
+  }
+
+  function playAnswer(cardId, btn) {
+    btn.innerHTML = ICONS.volume + ' Play';
+    CantoShell.clips.play('/api/audio/' + cardId, btn, () => {
+      btn.innerHTML = ICONS.volume + ' Retry';
+      showToast('Audio unavailable. Tap Retry to try again.');
     });
-  }
-
-  function stopAudio() {
-    if (currentAudio) { currentAudio.pause(); currentAudio = null; }
-    try { CantoShell.stopBoosted(); } catch {}
-  }
-
-  function renderCardListItem(card, container) {
-    const item = document.createElement('div');
-    item.className = 'card-list-item' + (card.suspended ? ' suspended' : '');
-    item.id = `cli-${card.id}`;
-    item._cardLabelIds = (card.labels || []).map(l => l.id);
-    item._priority = card.priority || 3;
-    item._tutorFlag = !!card.tutor_flag;
-    item._suspended = !!card.suspended;
-    item._targetLang = card.target_lang || 'yue';
-    item._canonicalCardId = card.canonical_card_id || null;
-
-    const langCode = item._targetLang;
-    const logographic = isLogographic(langCode);
-    const labels = faceLabels(langCode);
-    applyScript(item, langCode);
-
-    const labelsHtml = (card.labels || []).map(l =>
-      `<span class="label-chip-static">${escHtml(l.name)}</span>`
-    ).join('');
-    const notesHtml = card.notes
-      ? `<details class="card-list-notes"><summary>${ICONS.note} Note</summary><div>${escHtml(card.notes)}</div></details>`
-      : '';
-    const langTagHtml = languages.length > 1
-      ? `<span class="lang-tag" style="margin-bottom:4px">${escHtml(labels.target)}</span>`
-      : '';
-    const romanRowHtml = (logographic && card.romanization)
-      ? `<div class="jyutping">${escHtml(card.romanization)}</div>` : '';
-    const romanInputHtml = logographic
-      ? `<input class="edit-input" id="edit-roman-${card.id}" value="${escAttr(card.romanization || '')}" placeholder="${escAttr(romanizationFieldLabel(langCode) || 'Romanization')}">`
-      : '';
-
-    item.innerHTML = `
-      <div class="card-display" id="display-${card.id}">
-        ${langTagHtml}
-        <div class="${logographic ? 'chinese' : ''}">${escHtml(card.target_text)}</div>
-        ${romanRowHtml}
-        ${card.classifier ? `<span class="card-classifier">${escHtml(card.classifier)}</span>` : ''}
-        ${card.cefr_level ? `<span class="cefr-badge cefr-${card.cefr_level}">${escHtml(card.cefr_level)}</span>` : ''}
-        <div class="english">${escHtml(card.source_text)}</div>
-        ${card.canonical_card_id ? `<div class="card-canonical-ref" id="canonical-ref-${card.id}">Form of: <span class="canonical-target" id="canonical-target-${card.id}">…</span></div>` : ''}
-        <div class="card-list-meta" id="meta-${card.id}"></div>
-        ${labelsHtml ? `<div class="card-list-labels">${labelsHtml}</div>` : ''}
-        ${notesHtml}
-      </div>
-      <div class="card-edit-form" id="edit-form-${card.id}" style="display:none">
-        <input class="edit-input" id="edit-source-${card.id}" value="${escAttr(card.source_text)}" placeholder="English">
-        <input class="edit-input" id="edit-target-${card.id}" value="${escAttr(card.target_text)}" placeholder="${escAttr(labels.target)}">
-        ${romanInputHtml}
-        <textarea class="edit-input" id="edit-notes-${card.id}" placeholder="Notes (optional)" rows="2">${escHtml(card.notes || '')}</textarea>
-        <div class="inline-labels-section">
-          <div class="inline-labels-title">Labels</div>
-          <div id="edit-labels-${card.id}"></div>
-        </div>
-        <div class="inline-labels-section">
-          <div class="inline-labels-title">Canonical / base form <span style="font-weight:400;font-size:0.8rem;color:var(--text-muted)">(e.g. infinitive for conjugations)</span></div>
-          <div class="canonical-search-wrap">
-            <input class="edit-input" id="edit-canonical-${card.id}" placeholder="Search cards…" autocomplete="off" oninput="filterCanonicalResults(${card.id})">
-            <div class="canonical-results" id="canonical-results-${card.id}" style="display:none"></div>
-            <div class="canonical-current" id="canonical-current-${card.id}"></div>
-          </div>
-        </div>
-        <div class="edit-actions">
-          <button class="edit-save-btn" onclick="saveCard(${card.id})">Save</button>
-          <button class="edit-cancel-btn" onclick="cancelEdit(${card.id})">Cancel</button>
-        </div>
-      </div>
-      <div class="card-actions" id="actions-${card.id}">
-        <button class="edit-card-btn" onclick="startEdit(${card.id})" title="Edit" aria-label="Edit">${ICONS.pencil}</button>
-        <button class="delete-card-btn" onclick="deleteCard(${card.id})" title="Delete" aria-label="Delete">${ICONS.trash}</button>
-      </div>
-    `;
-    container.appendChild(item);
-    renderCardListMeta(card.id);
-  }
-
-  function renderCardListMeta(cardId) {
-    const item = document.getElementById(`cli-${cardId}`);
-    const metaEl = document.getElementById(`meta-${cardId}`);
-    if (!item || !metaEl) return;
-    metaEl.innerHTML = '';
-
-    const dots = renderPriorityDots(item._priority, true, async (level) => {
-      try {
-        const res = await fetch(`/api/cards/${cardId}/priority`, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ priority: level }),
-        });
-        if (!res.ok) throw new Error();
-        item._priority = level;
-        updatePriorityDots(dots, level);
-        queue.forEach(q => { if (q.card_id === cardId) q.priority = level; });
-        if (queue[idx] && queue[idx].card_id === cardId) {
-          updatePriorityDots(document.getElementById('card-priority-dots').querySelector('.priority-dots'), level);
-        }
-      } catch { showToast('Failed to update priority.'); }
-    });
-    metaEl.appendChild(dots);
-
-    const flagBtn = document.createElement('button');
-    flagBtn.className = 'meta-action-btn' + (item._tutorFlag ? ' active' : '');
-    flagBtn.style.padding = '2px 8px';
-    flagBtn.style.fontSize = '0.7rem';
-    flagBtn.innerHTML = `${ICONS.bookmark} ${item._tutorFlag ? 'Flagged' : 'Tutor flag'}`;
-    flagBtn.onclick = async () => {
-      const newVal = !item._tutorFlag;
-      try {
-        const res = await fetch(`/api/cards/${cardId}/tutor-flag`, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ flagged: newVal }),
-        });
-        if (!res.ok) throw new Error();
-        item._tutorFlag = newVal;
-        flagBtn.classList.toggle('active', newVal);
-        flagBtn.innerHTML = `${ICONS.bookmark} ${newVal ? 'Flagged' : 'Tutor flag'}`;
-        queue.forEach(q => { if (q.card_id === cardId) q.tutor_flag = newVal ? 1 : 0; });
-      } catch { showToast('Failed to update flag.'); }
-    };
-    metaEl.appendChild(flagBtn);
-
-    const suspendBtn = document.createElement('button');
-    suspendBtn.className = 'meta-action-btn' + (item._suspended ? '' : ' danger');
-    suspendBtn.style.padding = '2px 8px';
-    suspendBtn.style.fontSize = '0.7rem';
-    suspendBtn.textContent = item._suspended ? 'Unsuspend' : 'Suspend';
-    suspendBtn.onclick = async () => {
-      const newVal = !item._suspended;
-      if (newVal && !confirm('Suspend this card? It won\'t appear in study sessions.')) return;
-      try {
-        const res = await fetch(`/api/cards/${cardId}/suspend`, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ suspended: newVal }),
-        });
-        if (!res.ok) throw new Error();
-        item._suspended = newVal;
-        item.classList.toggle('suspended', newVal);
-        suspendBtn.textContent = newVal ? 'Unsuspend' : 'Suspend';
-        suspendBtn.classList.toggle('danger', !newVal);
-        showToast(newVal ? 'Card suspended.' : 'Card unsuspended.');
-      } catch { showToast('Failed to update.'); }
-    };
-    metaEl.appendChild(suspendBtn);
-
-    const resetBtn = document.createElement('button');
-    resetBtn.className = 'meta-action-btn danger';
-    resetBtn.style.padding = '2px 8px';
-    resetBtn.style.fontSize = '0.7rem';
-    resetBtn.textContent = 'Reset';
-    resetBtn.title = 'Reset to new & set priority to 1';
-    resetBtn.onclick = async () => {
-      if (!confirm('Reset this card to "new" and set priority to 1? This clears all SRS progress.')) return;
-      try {
-        const res = await fetch(`/api/cards/${cardId}/reset`, { method: 'POST' });
-        if (!res.ok) throw new Error();
-        item._priority = 1;
-        renderCardListMeta(cardId);
-        showToast('Card reset and deprioritized.');
-      } catch { showToast('Failed to reset card.'); }
-    };
-    metaEl.appendChild(resetBtn);
   }
 
   function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-  function escAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-
-  // ── Canonical card helpers ────────────────────────────────────────────────
-
-  function canonicalCardText(canonicalId) {
-    if (!canonicalId) return null;
-    const found = allCards.find(c => c.id === canonicalId);
-    return found ? (found.target_text + (found.source_text ? ` (${found.source_text})` : '')) : `#${canonicalId}`;
-  }
-
-  function renderCanonicalCurrent(cardId, canonicalId) {
-    const el = document.getElementById(`canonical-current-${cardId}`);
-    if (!el) return;
-    if (!canonicalId) { el.innerHTML = ''; return; }
-    const label = canonicalCardText(canonicalId);
-    el.innerHTML = `<span class="canonical-chip">${escHtml(label)}</span> <button class="canonical-clear-btn" onclick="clearCanonical(${cardId})">✕ Remove</button>`;
-  }
-
-  function clearCanonical(cardId) {
-    const item = document.getElementById(`cli-${cardId}`);
-    if (!item) return;
-    item._pendingCanonicalId = null;
-    renderCanonicalCurrent(cardId, null);
-  }
-
-  function filterCanonicalResults(cardId) {
-    const input = document.getElementById(`edit-canonical-${cardId}`);
-    const results = document.getElementById(`canonical-results-${cardId}`);
-    const query = input.value.trim().toLowerCase();
-    if (!query) { results.style.display = 'none'; return; }
-    const item = document.getElementById(`cli-${cardId}`);
-    const matches = allCards.filter(c =>
-      c.id !== cardId &&
-      (c.target_text.toLowerCase().includes(query) || c.source_text.toLowerCase().includes(query))
-    ).slice(0, 8);
-    if (!matches.length) { results.style.display = 'none'; return; }
-    results.innerHTML = '';
-    matches.forEach(c => {
-      const row = document.createElement('div');
-      row.className = 'canonical-result-row';
-      row.textContent = c.target_text + (c.source_text ? ` — ${c.source_text}` : '');
-      row.onclick = () => {
-        item._pendingCanonicalId = c.id;
-        renderCanonicalCurrent(cardId, c.id);
-        input.value = '';
-        results.style.display = 'none';
-      };
-      results.appendChild(row);
-    });
-    results.style.display = 'block';
-  }
-
-  function startEdit(id) {
-    document.getElementById(`display-${id}`).style.display = 'none';
-    document.getElementById(`actions-${id}`).style.display = 'none';
-    document.getElementById(`edit-form-${id}`).style.display = 'block';
-    document.getElementById(`edit-source-${id}`).focus();
-
-    const item = document.getElementById(`cli-${id}`);
-    const pickerContainer = document.getElementById(`edit-labels-${id}`);
-    pickerContainer.innerHTML = '';
-    item._editPicker = new LabelPicker(pickerContainer, {
-      allLabels,
-      initialIds: item._cardLabelIds || [],
-      allowCreate: true,
-      mode: 'multi',
-      placeholder: 'Add label…',
-      onLabelsRefreshed: labels => { allLabels = labels; if (filterPicker) filterPicker.setLabels(_filterPickerLabels()); },
-    });
-
-    // Populate canonical current state.
-    item._pendingCanonicalId = item._canonicalCardId || null;
-    renderCanonicalCurrent(id, item._pendingCanonicalId);
-  }
-
-  function cancelEdit(id) {
-    document.getElementById(`display-${id}`).style.display = '';
-    document.getElementById(`actions-${id}`).style.display = '';
-    document.getElementById(`edit-form-${id}`).style.display = 'none';
-    const item = document.getElementById(`cli-${id}`);
-    item._editPicker = null;
-  }
-
-  async function saveCard(id) {
-    const sourceText = document.getElementById(`edit-source-${id}`).value.trim();
-    const targetText = document.getElementById(`edit-target-${id}`).value.trim();
-    const romanEl = document.getElementById(`edit-roman-${id}`);
-    const romanization = romanEl ? romanEl.value.trim() : '';
-    const notes = document.getElementById(`edit-notes-${id}`).value;
-    const item = document.getElementById(`cli-${id}`);
-    const labelIds = item._editPicker ? [...item._editPicker.getSelected()] : [];
-    const langCode = item._targetLang;
-    const logographic = isLogographic(langCode);
-
-    if (!sourceText || !targetText) { showToast('Source and target text are required.'); return; }
-    if (logographic && !romanization) { showToast('Romanization is required for this language.'); return; }
-
-    const btn = document.querySelector(`#edit-form-${id} .edit-save-btn`);
-    btn.disabled = true; btn.textContent = 'Saving…';
-    const pendingCanonicalId = item._pendingCanonicalId !== undefined
-      ? item._pendingCanonicalId : item._canonicalCardId;
-
-    try {
-      const res = await fetch(`/api/cards/${id}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source_text: sourceText,
-          target_text: targetText,
-          romanization: romanization,
-          notes,
-          label_ids: labelIds,
-        }),
-      });
-      if (!res.ok) throw new Error();
-
-      // Update canonical if it changed.
-      if (pendingCanonicalId !== item._canonicalCardId) {
-        await fetch(`/api/cards/${id}/canonical`, {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ canonical_card_id: pendingCanonicalId }),
-        });
-      }
-
-      const display = document.getElementById(`display-${id}`);
-      const targetEl = display.querySelector(logographic ? '.chinese' : 'div:not(.lang-tag):not(.english):not(.jyutping):not(.card-list-meta):not(.card-list-labels)');
-      // Easier: re-render the card item entirely from new data.
-      const cardData = {
-        id,
-        source_text: sourceText,
-        target_text: targetText,
-        romanization,
-        notes,
-        priority: item._priority,
-        tutor_flag: item._tutorFlag ? 1 : 0,
-        suspended: item._suspended ? 1 : 0,
-        target_lang: langCode,
-        labels: allLabels.filter(l => labelIds.includes(l.id)),
-        canonical_card_id: pendingCanonicalId,
-      };
-      const parent = item.parentNode;
-      const next = item.nextSibling;
-      item.remove();
-      const tmp = document.createElement('div');
-      renderCardListItem(cardData, tmp);
-      const newItem = tmp.firstElementChild;
-      parent.insertBefore(newItem, next);
-
-      showToast('Card updated.');
-      queue.forEach(q => {
-        if (q.card_id === id) {
-          q.source_text = sourceText; q.target_text = targetText; q.romanization = romanization;
-          q.notes = notes; q.labels = cardData.labels;
-        }
-      });
-      loadLabels();
-    } catch { showToast('Failed to save card.'); }
-    finally { btn.disabled = false; btn.textContent = 'Save'; }
-  }
-
-  async function deleteCard(id) {
-    if (!confirm('Delete this card and all its progress?')) return;
-    await fetch(`/api/cards/${id}`, { method: 'DELETE' });
-    document.getElementById(`cli-${id}`)?.remove();
-    const qi = queue.findIndex(c => c.card_id === id);
-    if (qi !== -1) {
-      queue.splice(qi, 1);
-      total = Math.max(0, total - 1);
-      if (qi < idx) idx = Math.max(0, idx - 1);
-    }
-    loadLabels();
-  }
-
   // ── Deck picker ────────────────────────────────────────────────────────────
   async function loadDecks() {
     try {
@@ -1441,6 +1043,7 @@
 
   // ── Inline card edit (review) ─────────────────────────────────────────────
   function startInlineEdit() {
+    CantoShell.clips.stop();
     const item = queue[idx];
     const langCode = item.target_lang || 'yue';
     const logographic = isLogographic(langCode);
@@ -1516,6 +1119,7 @@
         }),
       });
       if (!res.ok) throw new Error();
+      CantoShell.clips.forget('/api/audio/' + item.card_id);
       const selectedLabels = allLabels.filter(l => labelIds.includes(l.id));
       queue.forEach(q => {
         if (q.card_id === item.card_id) {
@@ -1597,25 +1201,8 @@
 
   function cancelInlineEdit() {
     inlinePicker = null;
-    document.getElementById('card-inline-edit').style.display  = 'none';
-    document.getElementById('prompt-text').style.display        = '';
-    if (revealed) {
-      document.getElementById('card-answer').style.display  = 'flex';
-      document.getElementById('post-reveal').style.display  = '';
-      document.getElementById('card-meta-actions').style.display = 'flex';
-    } else {
-      document.getElementById('pre-reveal').style.display = '';
-    }
-    // Re-render so the visible side reflects updated values.
-    showCard();
+    _refreshCardDisplay();
   }
-
-  document.addEventListener('click', e => {
-    if (!e.target.closest('header')) {
-      const dd = document.getElementById('nav-dropdown');
-      if (dd) dd.classList.remove('open');
-    }
-  });
 
   // ── Ask the tutor (contextual study Q&A pop-over) ──────────────────────────
   let _askHistory = [];   // ephemeral, this pop-over only: [{role,text}]
@@ -1912,7 +1499,8 @@
   })();
 
   document.addEventListener('keydown', e => {
-    if (matchDialog.open) return;
+    if (matchDialog.open || document.querySelector('.shell-more-overlay.open') || e.repeat) return;
+    if ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('button, summary, a')) return;
     if (document.getElementById('translate-panel').classList.contains('open')) {
       if (e.key === 'Escape') closeTranslatePanel();
       return;
@@ -1925,6 +1513,7 @@
       if (e.key === 'Escape') closeAskTutor();
       return;
     }
+    if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
     if (document.getElementById('state-review').style.display === 'none') return;
     if (document.getElementById('card-inline-edit').style.display !== 'none') return;
     if (!revealed) {
@@ -1937,13 +1526,8 @@
     }
   });
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
-  }
-
   (async () => {
-    await loadLanguages();
-    await Promise.all([loadLabels(), loadSettings(), loadStreak(), loadDecks()]);
+    await Promise.all([loadLanguages(), loadLabels(), loadSettings(), loadDecks()]);
     const _params = new URLSearchParams(window.location.search);
     if (_params.has('label_id')) {
       const lid = parseInt(_params.get('label_id'), 10);
@@ -1960,6 +1544,11 @@
       }
     }
     matchOpen.disabled = false;
+    if (_params.get('match') === '1') {
+      matchOpen.click();
+      _params.delete('match');
+      history.replaceState(null, '', location.pathname + (_params.size ? '?' + _params : ''));
+    }
     loadSession(_params.get('study') === '1' ? 'all' : 'due');
   })();
 

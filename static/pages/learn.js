@@ -138,19 +138,6 @@
       const info = await fetch('/api/streak').then(r => r.json());
       _streakInfo = info;
       _checkFreezeConsumed(info);
-      if (window.renderHeaderStats) { window.renderHeaderStats(info.streak || 0, info.points || 0, info.streak_freezes || 0); renderDailyRing(); return; }
-      const fmtN = n => n >= 10000 ? Math.round(n/1000)+'k' : n >= 1000 ? (n/1000).toFixed(1).replace(/\.0$/,'')+'k' : String(n);
-      const numSpan = n => { const s=fmtN(n),f=n.toLocaleString(); return s===f?s:`<span style="cursor:pointer" title="${f}" onclick="this.textContent=this.textContent==='${s}'?'${f}':'${s}'">${s}</span>`; };
-      const ic = n => `<span style="display:inline-flex;align-items:center;gap:3px">${n}</span>`;
-      const parts = [];
-      if (info.streak > 0) parts.push(ic(`${numSpan(info.streak)} ${_ic.flame}`));
-      if (info.points > 0) parts.push(ic(`${numSpan(info.points)} ${_ic.star}`));
-      if (parts.length) {
-        document.querySelectorAll('.streak-display').forEach(el => {
-          el.innerHTML = parts.join('<span style="opacity:0.4;margin:0 4px">·</span>');
-          el.style.display = '';
-        });
-      }
       renderDailyRing();
     } catch {}
   }
@@ -2384,7 +2371,7 @@
     const key = _ttsKey(text, lang);
     delete _ttsCache[key];
     delete _ttsHealth[key];
-    _prewarmTTS(text, lang);
+    _prewarmTTS(text, lang, true);
   }
 
   // An element that evicts itself from the cache the moment its fetch fails, so
@@ -2425,12 +2412,18 @@
     }
   }
 
-  function _prewarmTTS(text, lang) {
+  function _prewarmTTS(text, lang, visible = false) {
     if (!text) return;
     const key = _ttsKey(text, lang);
-    if (_ttsCache[key] || _ttsPending.has(key)) return;
+    if (_ttsCache[key]) return;
+    if (_ttsPending.has(key)) {
+      if (!visible) return;
+      const index = _ttsQueue.findIndex(item => item.key === key);
+      if (index !== -1) _ttsQueue.splice(index, 1);
+    }
     _ttsPending.add(key);
-    _ttsQueue.push({ text, lang, key });
+    if (visible) _ttsQueue.unshift({ text, lang, key });
+    else _ttsQueue.push({ text, lang, key });
     _pumpTTSQueue();
   }
 
@@ -2464,7 +2457,7 @@
     _audio.play().catch(err => {
       // NotAllowedError is the browser's autoplay policy, not a broken clip —
       // the element is fine and retrying fails identically, so leave it cached.
-      if (err && err.name === 'NotAllowedError') return;
+      if (_audio !== el || err?.name === 'AbortError' || err?.name === 'NotAllowedError') return;
       // Otherwise the source didn't load. Retry ONCE on a fresh element: the
       // learner tapping 🔊 and getting silence is the bug being fixed here.
       if (_ttsCache[key] === el) delete _ttsCache[key];
@@ -2480,7 +2473,7 @@
   // How long a clip may stay "loading" before the button goes live anyway. A
   // browser that defers loading despite load() must not leave a permanently
   // disabled speaker; after this the learner can tap and the play path retries.
-  const AUDIO_READY_TIMEOUT_MS = 6000;
+  const AUDIO_READY_TIMEOUT_MS = 800;
 
   function bindAudioBtn(btn, text, lang) {
     if (!btn) return;
@@ -2507,7 +2500,7 @@
     }, AUDIO_READY_TIMEOUT_MS);
     // Fetch it now so the button's state is known before the learner taps —
     // a no-op for a clip _prefetchLesson already warmed.
-    _prewarmTTS(text, lang);
+    _prewarmTTS(text, lang, true);
   }
 
   // Silence whatever is playing. Leaving a lesson used to leave its clip running
@@ -3398,12 +3391,7 @@
         }
         fallback.onclick = showRomanization;
         if (ex._audioUnavailable || ex._usedAudioFallback) showRomanization();
-        // Guard the delayed auto-play: don't speak a stale exercise if the learner
-        // already advanced (or quit) before the timer fired.
-        setTimeout(() => {
-          if (player && player.queue[player.idx] === ex && !ex._usedAudioFallback)
-            playTTS(ex.audio, lang);
-        }, 300);
+        if (!ex._usedAudioFallback && !ex._audioUnavailable) playTTS(ex.audio, lang);
         const list = document.getElementById('opts');
         (ex.options || []).forEach((o, i) => {
           const b = document.createElement('button'); b.className = 'opt'; b.type = 'button';
@@ -3531,7 +3519,7 @@
           <div class="bb-label">Vowels</div><div class="opt-list bb-row" id="bb-vows"></div>
           <button class="course-regen" type="button" id="bb-back" style="margin-top:14px">⌫ Backspace</button>`;
         bindAudioBtn(document.getElementById('ex-audio'), ex.audio, lang);
-        setTimeout(() => { if (player && player.queue[player.idx] === ex) playTTS(ex.audio, lang); }, 300);
+        playTTS(ex.audio, lang);
         const preview = document.getElementById('bb-preview');
         const typedEl = document.getElementById('bb-typed');
         const refresh = () => {
@@ -4763,6 +4751,9 @@
   // This way audio/ruby are in the browser cache by the time the learner
   // reaches each exercise — no per-exercise loading delay.
   function _prefetchLesson(content, lang) {
+    // Discard queued work left over from a previous lesson.
+    _ttsQueue.length = 0;
+    _ttsPending.clear();
     const segments = content.segments || [];
     for (const seg of segments) {
       // Teach items: pre-load audio + ruby for each target
@@ -5329,7 +5320,7 @@
     };
     const alive = () => !!player && player.queue[player.idx] === ex;
     clips.forEach(c => onTTSHealth(c, lang, alive, settle));
-    clips.forEach(c => _prewarmTTS(c, lang));
+    clips.forEach(c => _prewarmTTS(c, lang, true));
     settle();
     return player.queue[player.idx] !== ex;
   }

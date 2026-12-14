@@ -134,9 +134,11 @@ def _run_tts(script: str):
     src = open(LEARN_JS, encoding="utf-8").read()
     decls = "\n".join(_extract_decl(src, n) for n in (
         "_ttsCache", "_ttsQueue", "_ttsPending", "_ttsInFlight",
-        "TTS_PREWARM_CONCURRENCY", "TTS_PREWARM_TIMEOUT_MS"))
+        "TTS_PREWARM_CONCURRENCY", "TTS_PREWARM_TIMEOUT_MS",
+        "_ttsHealth", "_ttsWatchers", "_ttsOkCount"))
     fns = decls + "\n" + "\n".join(_extract(src, d) for d in (
-        "function _ttsKey(", "function _ttsUrl(", "function _makeTTSAudio(",
+        "function _ttsKey(", "function _ttsUrl(", "function _setTTSHealth(",
+        "function _makeTTSAudio(",
         "function _pumpTTSQueue(", "function _prewarmTTS(", "function stopTTS(",
         "function playTTS(", "function _playTTSElement("))
 
@@ -344,3 +346,58 @@ def test_no_boost_configured_goes_straight_to_the_element():
       setTimeoutReal(() => done({ playing: built.some(a => !a.paused) }), 10);
     """)
     assert res["playing"] is True
+
+
+@pytest.mark.asyncio
+async def test_playback_shares_work_and_recovers_from_cancellation_and_errors(monkeypatch):
+    calls = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fake(text, lang):
+        calls.append((text, lang))
+        started.set()
+        await release.wait()
+        if len(calls) == 2:
+            raise RuntimeError("upstream")
+        return b"clip"
+
+    monkeypatch.setattr(audio, "generate", fake)
+    monkeypatch.setattr(audio, "_clips", audio.OrderedDict())
+    warm = asyncio.create_task(audio.playback_clip(1, "a", "en"))
+    await started.wait()
+    warm.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await warm
+    release.set()
+    assert await audio.playback_clip(1, "a", "en") == b"clip"
+    assert await audio.playback_clip(1, "a", "en") == b"clip"
+    assert len(calls) == 1
+    with pytest.raises(RuntimeError):
+        await audio.playback_clip(2, "a", "en")
+    assert await audio.playback_clip(2, "a", "en") == b"clip"
+    assert await audio.playback_clip(2, "a", "fr") == b"clip"
+    assert len(calls) == 4
+
+
+@pytestmark_node
+def test_current_drill_precedes_background_lesson_preloads():
+    assert _run_tts("""
+      Audio.prototype.load = function () {};
+      for (let i = 0; i < 12; i++) _prewarmTTS('word' + i, 'yue');
+      _prewarmTTS('word10', 'yue', true);
+      built[0]._emit('loadeddata');
+      done({ next: built[3].src, queued: _ttsQueue.length });
+    """) == {"next": "/api/tts?text=word10&lang=yue", "queued": 8}
+
+
+@pytestmark_node
+def test_a_rejected_play_after_navigation_cannot_replay_the_old_drill():
+    assert _run_tts("""
+      let rejectOld;
+      _prewarmTTS('old', 'yue');
+      built[0].play = () => new Promise((resolve, reject) => { rejectOld = reject; });
+      playTTS('old', 'yue');
+      playTTS('new', 'yue');
+      rejectOld(new Error('interrupted'));
+      setTimeoutReal(() => done({ built: built.length, playing: _audio.src }), 10);
+    """) == {"built": 2, "playing": "/api/tts?text=new&lang=yue"}

@@ -1,6 +1,8 @@
 import asyncio
 import io
 import logging
+import time
+from collections import OrderedDict
 
 import edge_tts
 
@@ -93,12 +95,15 @@ async def generate(text: str, lang: str = "yue") -> bytes:
     finish an empty stream without raising, which would otherwise be stored as
     the card's audio and play as nothing at all.
     """
+    # Short prompts should retry a stalled socket promptly. Keep the longer
+    # budget for stories and other long-form text.
+    timeout = min(_TIMEOUT_S, 5) if len(text) <= 80 else _TIMEOUT_S
     last = None
     for attempt in range(_ATTEMPTS):
         if attempt:
             await asyncio.sleep(_BACKOFF[min(attempt - 1, len(_BACKOFF) - 1)])
         try:
-            data = await asyncio.wait_for(_generate_once(text, lang), _TIMEOUT_S)
+            data = await asyncio.wait_for(_generate_once(text, lang), timeout)
             if data:
                 return data
             last = RuntimeError("edge-tts returned no audio")
@@ -109,3 +114,40 @@ async def generate(text: str, lang: str = "yue") -> bytes:
         log.warning("TTS attempt %d/%d failed for lang=%s: %r",
                     attempt + 1, _ATTEMPTS, lang, last)
     raise last
+
+
+# Playback can arrive as simultaneous preloads, media range probes and taps.
+# Share one synthesis per user and clip. Limit retained MP3s to 16 MiB per worker.
+_CLIP_LIMIT = 64
+_CLIP_TTL = 300
+_clips = OrderedDict()
+_pending = {}
+
+
+async def playback_clip(user_id: int, text: str, lang: str) -> bytes:
+    key = (user_id, lang, text)
+    hit = _clips.get(key)
+    if hit and hit[0] > time.monotonic():
+        _clips.move_to_end(key)
+        return hit[1]
+
+    async def produce():
+        data = await generate(text, lang)
+        if data and len(data) <= 256 * 1024:
+            _clips[key] = (time.monotonic() + _CLIP_TTL, data)
+            _clips.move_to_end(key)
+            if len(_clips) > _CLIP_LIMIT:
+                _clips.popitem(last=False)
+        return data
+
+    def finished(task):
+        _pending.pop(key, None)
+        if not task.cancelled():
+            task.exception()  # consume failures even if every listener left
+
+    if key not in _pending:
+        task = asyncio.create_task(produce())
+        _pending[key] = task
+        task.add_done_callback(finished)
+    # Cancelling a speculative preload must not cancel an actual play.
+    return await asyncio.shield(_pending[key])

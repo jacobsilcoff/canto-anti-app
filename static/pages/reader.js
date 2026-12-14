@@ -31,7 +31,6 @@
     await Promise.all([loadLanguages(), loadDefaultLang()]);
     populateCommLangFilter();
     loadSavedTexts();
-    loadStreak();
     // Deep link from Home's "New story": open the generate form directly.
     if (new URLSearchParams(location.search).get('new') === '1') {
       history.replaceState(null, '', '/reader');
@@ -497,7 +496,7 @@
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ lang: currentTargetLang, claim_token: claimToken }),
         });
-        loadStreak();
+        await fetch('/api/streak');
       } catch {}
     } else {
       fb.className = 'quiz-feedback wrong';
@@ -518,7 +517,7 @@
 
   function showHome() {
     document.body.classList.remove('hide-tabbar');
-    if (audioMode) audioStop();
+    audioStop();
     document.getElementById('reader-view').style.display = 'none';
     document.getElementById('loading-view').style.display = 'none';
     const activeTab = document.querySelector('.reader-tab.active');
@@ -859,12 +858,14 @@
     if (start >= sentences.length) return Promise.resolve();
     if (_preloadPromises[start]) return _preloadPromises[start];
     const count = Math.max(PRELOAD_SENT_WINDOW, _pageEnd(Math.min(pageIdx + PRELOAD_AHEAD_PAGES, _totalPages() - 1)) - start);
+    const cache = sentenceCache;
     const url = `/api/reader/texts/${currentTextId}/preload?start=${start}&count=${count}`;
     const p = (async () => {
       try {
         const res = await fetch(url, { method: 'POST' });
         if (!res.ok) return;
         const d = await res.json();
+        if (cache !== sentenceCache) return;
         (d.sentences || []).forEach(s => { sentenceCache[s.sentence_idx] = s; });
         // If the selected sentence just gained a translation, fill the panel.
         if (currentSentenceIdx !== null) {
@@ -929,8 +930,15 @@
     document.getElementById('panel-reveal-hint').style.display = panelTranslationVisible ? 'none' : '';
   }
 
+  function sentencePayload(si) {
+    return JSON.stringify({
+      text: sentences[si].text, target_lang: currentTargetLang,
+      ...(_canPreload ? { text_id: currentTextId, sentence_idx: si } : {}),
+    });
+  }
+
   async function selectSentence(si, sentEl) {
-    const alreadySelected = currentSentenceIdx === si;
+    const cache = sentenceCache;
 
     document.querySelectorAll('.sentence.active').forEach(el => el.classList.remove('active'));
     if (!sentEl) sentEl = document.querySelector(`.sentence[data-si="${si}"]`);
@@ -940,7 +948,8 @@
     // Keep audio mode in sync so playback resumes from the clicked sentence
     if (audioMode && audioSentenceIdx !== si) {
       audioSentenceIdx = si;
-      if (_currentAudio) { _currentAudio.pause(); _currentAudio = null; }
+      cancelSentence();
+      if (audioPlaying) playSentence(si);
     }
 
     document.getElementById('panel-hint').style.display = 'none';
@@ -962,16 +971,19 @@
       const res = await fetch('/api/reader/translate-sentence', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: sentences[si].text, target_lang: currentTargetLang, text_id: currentTextId, sentence_idx: si }),
+        body: sentencePayload(si),
       });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      document.getElementById('panel-translation').textContent = data.english || '';
+      if (cache !== sentenceCache) return;
+      if (currentSentenceIdx === si) document.getElementById('panel-translation').textContent = data.english || '';
       if (!sentenceCache[si]) sentenceCache[si] = {};
       sentenceCache[si].translation = data.english || '';
       sentenceCache[si].romanization = data.romanization || null;
     } catch {
-      document.getElementById('panel-translation').textContent = 'Translation failed.';
+      if (cache === sentenceCache && currentSentenceIdx === si) {
+        document.getElementById('panel-translation').textContent = 'Translation failed.';
+      }
     }
   }
 
@@ -1132,68 +1144,10 @@
     }
   });
 
-  async function loadStreak() {
-    try {
-      const { streak, points } = await fetch('/api/streak').then(r => r.json());
-      if (window.renderHeaderStats) { window.renderHeaderStats(streak || 0, points || 0); return; }
-      const parts = [];
-      const _flame = `<svg viewBox="0 0 16 20" width="13" height="16" aria-hidden="true"><path fill="#f4702a" d="M8 0C5.5 3.5 3 6.5 3 10.5a5 5 0 0010 0c0-2-.9-3.8-1.8-4.8-.4 1.6-1.1 2.6-2 2.2.4-2.5.2-5.2-1.2-7.9z"/></svg>`;
-      const _star  = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path fill="#f0b429" d="M10 1l2.2 6.8H19l-5.6 4.1 2.1 6.6L10 14.4l-5.5 4.1 2.1-6.6L1 7.8h6.8z"/></svg>`;
-      const fmtN = n => n >= 10000 ? Math.round(n/1000)+'k' : n >= 1000 ? (n/1000).toFixed(1).replace(/\.0$/,'')+'k' : String(n);
-      const numSpan = n => { const s=fmtN(n),f=n.toLocaleString(); return s===f?s:`<span style="cursor:pointer" title="${f}" onclick="this.textContent=this.textContent==='${s}'?'${f}':'${s}'">${s}</span>`; };
-      const ic = n => `<span style="display:inline-flex;align-items:center;gap:3px">${n}</span>`;
-      if (streak > 0) parts.push(ic(`${numSpan(streak)} ${_flame}`));
-      if (points > 0) parts.push(ic(`${numSpan(points)} ${_star}`));
-      if (parts.length) {
-        document.querySelectorAll('.streak-display').forEach(el => {
-          el.innerHTML = parts.join('<span style="opacity:0.4;margin:0 4px">·</span>');
-          el.style.display = '';
-        });
-      }
-    } catch {}
-  }
-  document.addEventListener('click', e => {
-    const dd = document.getElementById('nav-dropdown');
-    if (dd.classList.contains('open') && !e.target.closest('header')) dd.classList.remove('open');
-  });
   // ── TTS ────────────────────────────────────────────────────────────────────
-  let _currentAudio = null;
-
-  async function playText(text) {
-    if (_currentAudio) { _currentAudio.pause(); _currentAudio = null; }
-    try {
-      const res = await fetch('/api/reader/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, target_lang: currentTargetLang }),
-      });
-      if (!res.ok) throw new Error();
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      _currentAudio = new Audio(url);
-      _currentAudio.onended = () => { URL.revokeObjectURL(url); _currentAudio = null; };
-      // Awaited so a rejected play() reaches the catch below — play() returns a
-      // promise, so without this the failure escaped and the reader just went
-      // quiet with no toast. It resolves when playback STARTS, not when it ends.
-      await _currentAudio.play();
-    } catch {
-      showToast('Audio unavailable');
-    }
-  }
-
-  async function playUrl(url) {
-    if (_currentAudio) { _currentAudio.pause(); _currentAudio = null; }
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error();
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      _currentAudio = new Audio(objUrl);
-      _currentAudio.onended = () => { URL.revokeObjectURL(objUrl); _currentAudio = null; };
-      await _currentAudio.play();   // see playText: unawaited rejections escaped
-    } catch {
-      showToast('Audio unavailable');
-    }
+  function playText(text) {
+    if (audioPlaying) audioPlayPause();
+    CantoShell.clips.speak(text, currentTargetLang, () => showToast('Audio unavailable'));
   }
 
   // ── Toast ──────────────────────────────────────────────────────────────────
@@ -1223,36 +1177,47 @@
   let audioMode = false;
   let audioPlaying = false;
   let audioSentenceIdx = 0;
-  let _audioModeAbort = false;
+  let sentenceRequest = null;
+  let sentencePlayer = null;
+  let sentenceTimer = null;
+
+  function cancelSentence() {
+    clearTimeout(sentenceTimer);
+    sentenceRequest?.abort();
+    sentenceRequest = null;
+    if (sentencePlayer) {
+      sentencePlayer.onended = sentencePlayer.onerror = null;
+      sentencePlayer.pause();
+      if (sentencePlayer.src.startsWith('blob:')) URL.revokeObjectURL(sentencePlayer.src);
+      sentencePlayer = null;
+    }
+  }
 
   function audioPlayPause() {
+    CantoShell.clips.stop();
     if (!audioMode) {
-      // Start audio mode from current page
       audioMode = true;
-      audioSentenceIdx = _pageStart(currentPage);
-      _audioModeAbort = false;
-      audioPlaying = true;
-      setAudioPlayPauseUI(true);
+      audioSentenceIdx = currentSentenceIdx ?? _pageStart(currentPage);
+    }
+    audioPlaying = !audioPlaying;
+    setAudioPlayPauseUI(audioPlaying);
+    if (!audioPlaying) {
+      clearTimeout(sentenceTimer);
+      sentencePlayer?.pause();
+    } else if (sentencePlayer) {
+      resumeSentence(sentencePlayer);
+    } else if (!sentenceRequest) {
       runAudioMode();
-    } else if (audioPlaying) {
-      audioPlaying = false;
-      if (_currentAudio) _currentAudio.pause();
-      setAudioPlayPauseUI(false);
-    } else {
-      audioPlaying = true;
-      setAudioPlayPauseUI(true);
-      if (_currentAudio) _currentAudio.play().catch(() => showToast('Audio unavailable'));
-      else runAudioMode();
     }
   }
 
   function audioStop() {
-    _audioModeAbort = true;
-    audioMode = false;
-    audioPlaying = false;
-    if (_currentAudio) { _currentAudio.pause(); _currentAudio = null; }
+    CantoShell.clips.stop();
+    cancelSentence();
+    audioMode = audioPlaying = false;
     setAudioPlayPauseUI(false);
   }
+  window.addEventListener('pagehide', audioStop);
 
   function setAudioPlayPauseUI(playing) {
     // Toggle visibility of two pre-rendered SVGs rather than rewriting an
@@ -1264,91 +1229,66 @@
     document.getElementById('audio-mode-btn').classList.toggle('active', playing);
   }
 
-  async function runAudioMode() {
-    while (audioMode && !_audioModeAbort && audioSentenceIdx < sentences.length) {
-      if (!audioPlaying) {
-        // Paused — wait
-        await new Promise(r => setTimeout(r, 100));
-        continue;
-      }
-
-      const si = audioSentenceIdx;
-
-      // Make sure the right page is showing
-      const targetPage = _pageForSentence(si);
-      if (targetPage !== currentPage) {
-        renderPage(targetPage);
-        await new Promise(r => setTimeout(r, 50));
-      }
-
-      // Scroll active sentence into view and update the panel
-      const sentEl = document.querySelector(`.sentence[data-si="${si}"]`);
-      if (sentEl) sentEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      await selectSentence(si, sentEl);
-
-      // Play audio
-      await playAudioModeStep(si);
-
-      if (_audioModeAbort) break;
-
-      // Brief pause between sentences
-      await new Promise(r => setTimeout(r, 400));
-
-      audioSentenceIdx++;
-    }
-
-    if (!_audioModeAbort && audioSentenceIdx >= sentences.length) {
-      // Reached the end
-        showToast('Audio playback complete');
+  // One request or one player owns the current sentence. Only its ended
+  // event advances the index, so resuming never launches a second loop.
+  function runAudioMode() {
+    if (!audioPlaying) return;
+    const si = audioSentenceIdx;
+    if (si >= sentences.length) {
       audioStop();
+      showToast('Audio playback complete');
+      return;
     }
+    const page = _pageForSentence(si);
+    if (page !== currentPage) renderPage(page);
+    const el = document.querySelector(`.sentence[data-si="${si}"]`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    selectSentence(si, el); // A slow translation must never hold up narration.
+    playSentence(si);
   }
 
-  function playAudioModeStep(si) {
-    return new Promise(resolve => {
-      if (_audioModeAbort) { resolve(); return; }
+  function sentenceFailed() {
+    audioStop();
+    showToast('Audio unavailable. Press play to retry.');
+  }
 
-      const cached = sentenceCache[si];
-      let fetchPromise;
-
-      if (cached?.has_audio) {
-        fetchPromise = fetch(`/api/reader/texts/${currentTextId}/sentences/${si}/audio`)
-          .then(r => { if (!r.ok) throw new Error(); return r.blob(); });
-      } else {
-        fetchPromise = fetch('/api/reader/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: sentences[si].text, target_lang: currentTargetLang, text_id: currentTextId, sentence_idx: si }),
-        }).then(r => { if (!r.ok) throw new Error(); return r.blob(); });
-      }
-
-      fetchPromise.then(blob => {
-        if (_audioModeAbort) { resolve(); return; }
-        const url = URL.createObjectURL(blob);
-        _currentAudio = new Audio(url);
-
-        _currentAudio.onended = () => {
-          URL.revokeObjectURL(url);
-          _currentAudio = null;
-          resolve();
-        };
-        _currentAudio.onerror = () => { URL.revokeObjectURL(url); _currentAudio = null; resolve(); };
-
-        // If paused while fetching, don't auto-play — wait for resume
-        if (audioPlaying && !_audioModeAbort) {
-          _currentAudio.play().catch(() => resolve());
-        } else {
-          // Paused state: wait for play to be called
-          const checkInterval = setInterval(() => {
-            if (_audioModeAbort) { clearInterval(checkInterval); _currentAudio = null; resolve(); return; }
-            if (audioPlaying && _currentAudio) {
-              clearInterval(checkInterval);
-              _currentAudio.play().catch(() => resolve());
-            }
-          }, 100);
-        }
-      }).catch(() => resolve());
+  function resumeSentence(player) {
+    player.play().catch(error => {
+      if (player === sentencePlayer && audioPlaying && error.name !== 'AbortError') sentenceFailed();
     });
+  }
+
+  async function playSentence(si) {
+    const request = sentenceRequest = new AbortController();
+    try {
+      let url;
+      if (_canPreload && sentenceCache[si]?.has_audio) {
+        url = `/api/reader/texts/${currentTextId}/sentences/${si}/audio`;
+      } else {
+        const response = await fetch('/api/reader/tts', {
+          method: 'POST', signal: request.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: sentencePayload(si),
+        });
+        if (!response.ok) throw new Error();
+        const blob = await response.blob();
+        if (request.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        if (_canPreload) (sentenceCache[si] ??= {}).has_audio = true;
+      }
+      const player = sentencePlayer = new Audio(url);
+      player.onerror = sentenceFailed;
+      player.onended = () => {
+        cancelSentence();
+        audioSentenceIdx++;
+        if (audioPlaying) sentenceTimer = setTimeout(runAudioMode, 400);
+      };
+      if (audioPlaying) resumeSentence(player);
+    } catch {
+      if (!request.signal.aborted) sentenceFailed();
+    } finally {
+      if (sentenceRequest === request) sentenceRequest = null;
+    }
   }
 
   init();

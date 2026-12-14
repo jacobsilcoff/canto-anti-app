@@ -319,3 +319,27 @@ async def test_client_supplied_study_date_is_clamped(fresh_db):
                 (today - timedelta(days=30)).isoformat(),
                 "garbage", "2026-13-45", "", None]:
         assert await main._clamp_studied_on(fresh_db, bad) is None
+
+
+@pytest.mark.asyncio
+async def test_protected_streak_pauses_and_resumes_without_using_shields(fresh_db):
+    protected = await db.create_user("swong", "unused")
+    await _mark_days(protected, [90, 9, 8, 7])
+    await _mark_days(fresh_db, [9, 8, 7])
+    # Exercise an upgrade with an existing account rather than a new installation.
+    async with db.connect() as conn:
+        await conn.execute("DELETE FROM schema_migrations WHERE version='049_protected_streak.sql'")
+        await db._run_migrations(conn)
+    assert await db.get_streak(protected) == 3
+    assert await db.get_streak(fresh_db) == 0
+    await db.set_setting(protected, "streak_freezes", "2")
+    await _mark_days(protected, [3, 2])
+    assert await db.apply_streak_freezes(protected) == 0
+    await db.record_study_activity(protected)
+    await db.record_study_activity(protected)
+    assert await db.get_streak(protected) == 6
+    assert (await db.get_streak_freeze_state(protected))["freezes"] == 2
+    assert await db.get_points_total(protected, "yue") == 0
+    stats = await db.get_admin_dashboard_stats()
+    assert next(u["streak"] for u in stats["users"] if u["id"] == protected) == 6
+    assert await db.set_streak(protected, 0) == 1

@@ -13,7 +13,6 @@
   async function init() {
     await Promise.all([loadLanguages(), loadSettings(), loadProfile(), loadBilling()]);
     checkAdmin();
-    loadStreak();
     loadMastery();
     if (new URLSearchParams(location.search).get('upgraded')) {
       showToast('Welcome to Pro! Your subscription is active.');
@@ -796,25 +795,12 @@
     if (window.CantoShell) CantoShell.setAudioGain(Number(pct) / 100);
   }
 
-  let _volumeTestAudio = null;
   function testAudioVolume() {
     const lang = settings.default_target_lang || 'yue';
     const btn = document.getElementById('settings-volume-test');
-    try { if (_volumeTestAudio) { _volumeTestAudio.pause(); } } catch (e) {}
-    try { CantoShell.stopBoosted(); } catch (e) {}
-    // A fresh element each time: one already routed through the gain graph is
-    // fine to reuse, but a failed one is permanently dead (see learn.js).
     const url = '/api/tts?text=' + encodeURIComponent(_VOLUME_TEST_TEXT[lang] || 'Hello')
               + '&lang=' + encodeURIComponent(lang);
-    btn.disabled = true;
-    const done = () => { btn.disabled = false; };
-    // The boosted path is what a lesson will actually use, so test THAT.
-    let boosted = null;
-    try { boosted = CantoShell.playBoosted(url, done); } catch {}
-    if (boosted) { boosted.catch(() => { done(); showToast('Audio unavailable right now.'); }); return; }
-    _volumeTestAudio = new Audio(url);
-    _volumeTestAudio.onended = done;
-    _volumeTestAudio.play().then(done).catch(() => { done(); showToast('Audio unavailable right now.'); });
+    CantoShell.clips.play(url, btn, () => showToast('Audio unavailable right now.'));
   }
 
   // A short, real phrase in the language being learned — testing the level on
@@ -1056,25 +1042,6 @@
     sync();
   })();
 
-  async function loadStreak() {
-    try {
-      const { streak, points } = await fetch('/api/streak').then(r => r.json());
-      if (window.renderHeaderStats) { window.renderHeaderStats(streak || 0, points || 0); return; }
-      const parts = [];
-      const _flame = `<svg viewBox="0 0 16 20" width="13" height="16" aria-hidden="true"><path fill="#f4702a" d="M8 0C5.5 3.5 3 6.5 3 10.5a5 5 0 0010 0c0-2-.9-3.8-1.8-4.8-.4 1.6-1.1 2.6-2 2.2.4-2.5.2-5.2-1.2-7.9z"/></svg>`;
-      const _star  = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path fill="#f0b429" d="M10 1l2.2 6.8H19l-5.6 4.1 2.1 6.6L10 14.4l-5.5 4.1 2.1-6.6L1 7.8h6.8z"/></svg>`;
-      const fmtN = n => n >= 10000 ? Math.round(n/1000)+'k' : n >= 1000 ? (n/1000).toFixed(1).replace(/\.0$/,'')+'k' : String(n);
-      const numSpan = n => { const s=fmtN(n),f=n.toLocaleString(); return s===f?s:`<span style="cursor:pointer" title="${f}" onclick="this.textContent=this.textContent==='${s}'?'${f}':'${s}'">${s}</span>`; };
-      const ic = n => `<span style="display:inline-flex;align-items:center;gap:3px">${n}</span>`;
-      if (streak > 0) parts.push(ic(`${numSpan(streak)} ${_flame}`));
-      if (points > 0) parts.push(ic(`${numSpan(points)} ${_star}`));
-      if (parts.length) {
-        document.querySelectorAll('.streak-display').forEach(el => {
-          el.innerHTML = parts.join('<span style="opacity:0.4;margin:0 4px">·</span>'); el.style.display = '';
-        });
-      }
-    } catch {}
-  }
 
   async function runAtomize() {
     const lang = settings.default_target_lang || 'yue';

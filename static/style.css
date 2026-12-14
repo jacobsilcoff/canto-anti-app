@@ -7,19 +7,19 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  --bg: #f5f4ef;
+  --bg: #f6f7f3;
   --surface: #ffffff;
   --surface-alt: #f0efe8;           /* example cards, subtle panels */
   --surface-raised: #ffffff;        /* chips/badges sitting on a surface */
   --surface-hover: #e7e5dc;
-  --border: #e3e1d8;
+  --border: #dce4de;
   --primary: #146b5c;
   --primary-hover: #0f574b;
   --on-primary: #ffffff;            /* text/icons on a --primary background */
   --primary-soft: #e2efeb;          /* selected/active tint */
   --primary-soft-2: #d3e7e0;        /* slightly stronger tint (status badges) */
   --primary-strong: #0c4a40;        /* readable primary text on soft tint */
-  --text: #202a33;
+  --text: #192f30;
   --text-muted: #5c6b77;
   --text-faint: #a7b0b7;            /* faint icon buttons, disabled fills */
   --energy: #e4572e;                /* streaks, combo, "hot" accents */
@@ -568,7 +568,6 @@ textarea {
 .card-answer {
   border-top: 1px solid var(--border);
   padding-top: 16px;
-  padding-bottom: 52px; /* clear the absolute-positioned ask-fab button */
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -599,18 +598,11 @@ textarea {
 
 /* ── Card actions ───────────────────────────────────────────────────────── */
 .reveal-btn {
-  width: 100%;
-  padding: 16px;
-  background: var(--surface);
-  border: 2px solid var(--primary);
-  border-radius: var(--radius);
-  color: var(--primary);
-  font-size: 1rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s;
+  width: 100%; padding: 16px; border: none; border-radius: var(--radius);
+  background: var(--primary); color: var(--on-primary);
+  font-size: 1rem; font-weight: 600; cursor: pointer;
 }
-.reveal-btn:hover { background: var(--primary-soft); }
+.reveal-btn:hover { background: var(--primary-hover); }
 
 .rating-hint {
   text-align: center;
@@ -639,7 +631,9 @@ textarea {
 }
 
 .rating-btn {
-  padding: 14px 8px;
+  padding: 12px 4px;
+  min-height: 54px;
+  justify-content: center;
   border: none;
   border-radius: var(--radius);
   font-size: 0.85rem;
@@ -661,10 +655,11 @@ textarea {
   font-weight: 400;
 }
 
-.rating-btn.again { background: var(--again); }
-.rating-btn.hard  { background: var(--hard); }
-.rating-btn.good  { background: var(--good); }
-.rating-btn.easy  { background: var(--easy); }
+.rating-btn.again { background: var(--danger-soft); color: var(--danger-strong); }
+.rating-btn.hard  { background: var(--warn-soft); color: var(--warn-strong); }
+.rating-btn.good  { background: var(--primary-soft); color: var(--primary-strong); }
+.rating-btn.easy  { background: var(--grammar-soft); color: var(--grammar-strong); }
+.rating-btn:disabled { cursor: progress; opacity: .6; }
 
 /* ── Empty / Done states ────────────────────────────────────────────────── */
 .empty-state {
@@ -1515,8 +1510,8 @@ textarea.edit-input {
 .tabbar .tab {
   flex: 1;
   display: flex; flex-direction: column; align-items: center; gap: 1px;
-  color: var(--text-faint);
-  font-size: 0.64rem; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--text-muted);
+  font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em;
   text-decoration: none;
   padding: 3px 0 2px;
   -webkit-tap-highlight-color: transparent;
