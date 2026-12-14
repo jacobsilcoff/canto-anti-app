@@ -114,23 +114,14 @@
     .card-edit-btn:hover { opacity: 1; }
     .tutor-flag-btn:hover { opacity: 1; color: var(--primary); }
     .tutor-flag-btn.active { opacity: 1; color: var(--primary); }
-    /* Inviting "Ask the tutor" pill in the card's bottom-right corner — a friendly
-       primary-soft affordance, set apart from the muted flag/edit icons up top.
-       The card's prompt (top) / answer (left-aligned) leave this corner clear. */
-    #flashcard { position: relative; }
     .ask-fab {
-      position: absolute; right: 14px; bottom: 14px; z-index: 6;
-      display: inline-flex; align-items: center; gap: 6px;
-      background: var(--primary-soft); color: var(--primary);
-      border: 1px solid var(--primary); border-radius: 999px;
-      padding: 7px 13px; font-size: 0.84rem; font-weight: 600;
-      cursor: pointer;
-      transition: transform 0.12s ease, background 0.12s ease, color 0.12s ease;
+      align-self: center; display: inline-flex; align-items: center; gap: 6px;
+      min-height: 44px; padding: 8px 14px; border: none; border-radius: 12px;
+      background: transparent; color: var(--primary-strong); font: inherit;
+      font-size: .9rem; font-weight: 600; cursor: pointer;
     }
     .ask-fab svg { width: 15px; height: 15px; }
     .ask-fab:hover { background: var(--primary); color: var(--on-primary, #fff); transform: translateY(-1px); }
-    @media (max-width: 330px) { .ask-fab span { display: none; } .ask-fab { padding: 9px; } }
-
     /* ── Ask-the-tutor pop-over (contextual study Q&A) ─────────────────────── */
     .ask-overlay {
       /* Above the bottom tab bar (.tabbar is z-index 90) — at 60 the bar sat ON
@@ -278,27 +269,13 @@
       text-transform: uppercase;
     }
 
-    /* Priority dots */
-    .priority-dots {
-      display: inline-flex;
-      gap: 4px;
-      align-items: center;
-    }
+    .priority-dots { display: flex; }
     .priority-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--border);
-      transition: background 0.15s;
-      flex-shrink: 0;
+      display: grid; place-items: center; background: none;
+      width: 36px; height: 44px; padding: 0; border: none; cursor: pointer;
     }
-    .priority-dot.filled { background: var(--primary); }
-    .priority-dots.interactive .priority-dot {
-      cursor: pointer;
-      width: 10px;
-      height: 10px;
-    }
-    .priority-dots.interactive .priority-dot:hover { background: var(--primary); opacity: 0.6; }
+    .priority-dot::before { content: ''; border-radius: 50%; width: 12px; height: 12px; background: var(--border); }
+    .priority-dot.filled::before, .priority-dot:hover::before { background: var(--primary); }
 
     /* Confidence bar (card front) */
     .confidence-bar-wrap {
@@ -405,83 +382,17 @@
     .cefr-dist-bar { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
     .cefr-dist-count { width: 28px; text-align: right; color: var(--text-muted); font-size: 0.75rem; flex-shrink: 0; }
 
-    /* Browse */
-    .card-list-meta {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-top: 4px;
-      flex-wrap: wrap;
+    .add-tools { position: relative; }
+    .add-fab {
+      width: 44px; height: 44px; border: 0; border-radius: 12px;
+      display: grid; place-items: center; background: var(--primary); color: white; cursor: pointer;
     }
-    .card-list-item.suspended { opacity: 0.45; }
-    .suspended-badge {
-      display: inline-block;
-      background: var(--neutral-soft);
-      color: var(--text-muted);
-      font-size: 0.65rem;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-      padding: 1px 6px;
-      border-radius: 10px;
-      text-transform: uppercase;
+    .add-fab-menu {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 8; min-width: 210px;
+      border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+      box-shadow: var(--shadow-pop); overflow: hidden; display: none;
     }
-    .tutor-flag-badge {
-      display: inline-block;
-      background: var(--primary-soft);
-      color: var(--primary);
-      font-size: 0.65rem;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-      padding: 1px 6px;
-      border-radius: 10px;
-      text-transform: uppercase;
-    }
-
-    /* Settings modal */
-    .settings-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 0;
-      border-bottom: 1px solid var(--border);
-    }
-    .settings-row:last-child { border-bottom: none; }
-    .settings-label { font-size: 0.9rem; font-weight: 500; }
-    .settings-desc { font-size: 0.78rem; color: var(--text-muted); margin-top: 2px; }
-    .settings-input, .settings-select {
-      padding: 6px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-size: 0.9rem;
-      font-family: inherit;
-      outline: none;
-    }
-    .settings-input { width: 70px; text-align: center; }
-    .settings-input:focus, .settings-select:focus { border-color: var(--primary); }
-    .settings-info {
-      font-size: 0.8rem;
-      color: var(--text-muted);
-      text-align: center;
-      margin-top: 12px;
-    }
-    .add-fab { position: fixed; bottom: max(24px, env(safe-area-inset-bottom, 0px)); right: 20px;
-      width: 52px; height: 52px; border-radius: 50%; border: none; cursor: pointer;
-      background: var(--primary); color: #fff; font-size: 26px; font-weight: 300;
-      box-shadow: var(--shadow-pop); display: flex; align-items: center; justify-content: center;
-      z-index: 90; transition: transform 0.15s; }
-    .add-fab:hover { transform: scale(1.08); }
-    .add-fab:active { transform: scale(0.95); }
-    .add-fab-menu { position: fixed; bottom: max(84px, calc(env(safe-area-inset-bottom, 0px) + 60px)); right: 20px;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-      box-shadow: var(--shadow-pop); z-index: 91; min-width: 180px; overflow: hidden;
-      display: none; }
     .add-fab-menu.open { display: block; }
-    /* Lift the FAB clear of the mobile bottom tab bar */
-    @media (max-width: 1199px) {
-      body:not(.hide-tabbar) .add-fab { bottom: max(80px, calc(76px + env(safe-area-inset-bottom, 0px))); }
-      body:not(.hide-tabbar) .add-fab-menu { bottom: max(140px, calc(136px + env(safe-area-inset-bottom, 0px))); }
-    }
     .add-fab-menu a { display: flex; align-items: center; gap: 10px;
       padding: 13px 18px; color: var(--text); text-decoration: none;
       font-size: 0.92rem; font-weight: 500; transition: background 0.1s; }
@@ -490,8 +401,6 @@
     .add-fab-menu svg { flex-shrink: 0; }
 
     /* ── Translate / Community panels ── */
-    /* Panels sit BELOW the sticky header (top set via JS to header height) so
-       the nav/menu bar stays visible. z-index under the header's 10. */
     .panel-overlay {
       position: fixed; left: 0; right: 0; bottom: 0; top: 0; z-index: 9;
       background: var(--bg);
@@ -499,6 +408,8 @@
       overflow: hidden;
     }
     .panel-overlay.open { display: flex; }
+    @media (min-width: 1200px) { .panel-overlay { left: var(--rail-w); } }
+    @media (max-width: 1199px) { .panel-overlay { bottom: calc(66px + env(safe-area-inset-bottom)); } }
     .panel-bar {
       display: flex; align-items: center; gap: 10px;
       padding: 12px 16px; border-bottom: 1px solid var(--border);
@@ -561,3 +472,49 @@
     .cd-remove-btn:disabled { opacity: 0.5; cursor: default; }
     .cd-empty { text-align: center; color: var(--text-muted); padding: 40px 0; font-size: 0.92rem; }
     .cd-rating { display: inline-flex; gap: 1px; color: var(--warn-accent); font-size: 0.82rem; margin-left: 8px; }
+
+/* Keep controls in the toolbar, away from the four grading targets. */
+.filter-bar { gap: 8px; padding-block: 14px 0; }
+.filter-bar .deck-toggle { min-height: 44px; border-radius: 12px; }
+#deck-toggle { min-width: 0; flex: 1; }
+#deck-toggle-label { overflow: hidden; text-overflow: ellipsis; }
+#cards-match-open { background: var(--primary-soft); color: var(--primary-strong); border-color: transparent; }
+.filter-bar .lp-input-row { flex-basis: 100%; }
+.filter-bar .lp-search { min-height: 44px; border-radius: 12px; font-size: 1rem; }
+.filter-bar .lp-chips:empty { display: none; }
+#state-review { overflow: visible; }
+.session-progress { display: grid; grid-template-columns: 1fr auto; text-align: left; gap: 4px; }
+#progress-label { font-weight: 600; color: var(--text); }
+.session-progress .progress-bar { grid-column: 1/-1; height: 6px; border-radius: 6px; }
+#flashcard { padding: 14px 18px 8px; gap: 10px; border-radius: 19px; box-shadow: none; overflow-wrap: anywhere; }
+.card-header { align-items: center; }
+.card-header-right button, .romanization-card-toggle {
+  min-width: 44px; min-height: 44px; border-radius: 12px; opacity: 1; color: var(--text-muted);
+}
+.card-header-right button:hover, .card-header-right button.active { background: var(--primary-soft); color: var(--primary-strong); }
+#flashcard .card-header-right svg { width: 18px; height: 18px; }
+.card-prompt-text { font-size: 1.65rem; }
+.card-prompt-text.is-chinese { font-size: clamp(2rem, 9vw, 2.8rem); }
+#flashcard .audio-btn {
+  background: var(--primary-soft); border-color: transparent; color: var(--primary-strong);
+  font-weight: 600; min-height: 44px; border-radius: 12px; margin-top: 4px;
+}
+#flashcard .audio-btn.playing { background: var(--primary); color: var(--on-primary); }
+#flashcard .audio-btn[aria-busy=true] .icon { animation: spin 1s linear infinite; }
+.answer-row { align-items: center; text-align: center; }
+.card-answer { padding-top: 12px; gap: 10px; }
+.review-options summary { padding: 14px; text-align: center; font-size: .9rem; color: var(--text-muted); cursor: pointer; }
+.review-options .meta-action-btn { min-height: 44px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .rating-hint, .rating-btn .key-hint { display: none; }
+  .rating-btns { gap: 6px; }
+  .card-wrap { gap: 12px; }
+  .filter-bar .deck-toggle { padding: 7px 9px; font-size: .83rem; }
+  .rating-btns { position: sticky; bottom: calc(66px + env(safe-area-inset-bottom)); padding-block: 5px; background: var(--bg); z-index: 2; }
+}
+@media (min-width: 601px) {
+  #flashcard { padding: 20px 28px 14px; }
+  .filter-bar .lp-input-row { flex: 1.2; order: 0; }
+  .filter-bar #cards-match-open, .add-tools { order: 1; }
+  .filter-bar .lp-chips { order: 2; }
+}

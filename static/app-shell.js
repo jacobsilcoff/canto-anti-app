@@ -22,9 +22,18 @@
     if (cached && cached.data) snapshot = cached;
   } catch (_) {}
 
+  function persistSnapshot() {
+    try {
+      // Keep the last offline fallback, but revalidate after a study mutation
+      // even when the next request happens in another document.
+      const updated = dirty.size ? { ...snapshot, at: 0 } : snapshot;
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify(updated));
+    } catch {}
+  }
+
   function store(data) {
     snapshot = { at: Date.now(), data };
-    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(snapshot)); } catch (_) {}
+    persistSnapshot();
     document.dispatchEvent(new CustomEvent('canto:bootstrap', { detail: data }));
     return data;
   }
@@ -46,8 +55,10 @@
 
   const initialData = snapshot && snapshot.data;
   const initialFresh = snapshot && Date.now() - snapshot.at < CACHE_TTL;
-  const ready = initialData ? Promise.resolve(initialData) : refresh();
-  if (initialData && !initialFresh) refresh().catch(() => {});
+  const ready = initialFresh ? Promise.resolve(initialData) : refresh().catch(error => {
+    if (initialData) return initialData;
+    throw error;
+  });
 
   function responseFor(value) {
     return new Response(JSON.stringify(value), {
@@ -60,7 +71,7 @@
     if (!snapshot || !snapshot.data) return;
     snapshot.data[key] = value;
     snapshot.at = Date.now();
-    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(snapshot)); } catch (_) {}
+    persistSnapshot();
     document.dispatchEvent(new CustomEvent('canto:bootstrap', { detail: snapshot.data }));
   }
 
@@ -70,12 +81,15 @@
     }
     if (/^\/api\/cards\/\d+\/review$/.test(path) ||
         /^\/api\/lessons\/\d+\/complete$/.test(path) ||
-        path.startsWith('/api/quests/')) {
+        path.startsWith('/api/quests/') || path === '/api/reader/comprehension/xp' ||
+        path === '/api/cards/quick-match' || path === '/api/translate' ||
+        path === '/api/cards' || path.startsWith('/api/tutor/')) {
       dirty.add('streak'); dirty.add('due');
     }
-    if (path.includes('/messages') || path.includes('/read') || path.includes('/friends/')) {
+    if (path.includes('/messages') || path.endsWith('/read') || path.includes('/friends/')) {
       dirty.add('notifications');
     }
+    if (dirty.size && snapshot) persistSnapshot();
   }
 
   window.fetch = function (input, init) {
@@ -87,9 +101,7 @@
     if (mapped) {
       const [key, shape] = mapped;
       return ready.then(data => {
-        // `refresh()` may replace the snapshot after `ready` has settled. Read
-        // the live snapshot so stale-while-revalidate callers receive the
-        // refreshed value rather than the object captured on first load.
+        // A refresh may replace the snapshot after ready settles.
         const current = snapshot && snapshot.data ? snapshot.data : data;
         if (!dirty.has(key) && current && current[key] != null) return responseFor(shape(current[key]));
         return nativeFetch(input, init).then(response => {
@@ -218,23 +230,32 @@
     });
   }
 
+  let boostIntent = 0;
+
+  function bufferFor(url, ctx) {
+    let buf = _bufCache.get(url);
+    if (!buf) {
+      buf = nativeFetch(url)
+        .then(r => { if (!r.ok) throw new Error('clip fetch failed'); return r.arrayBuffer(); })
+        .then(bytes => decodeAudio(ctx, bytes));
+      buf.catch(() => { if (_bufCache.get(url) === buf) _bufCache.delete(url); });
+      _bufCache.set(url, buf);
+      if (_bufCache.size > BUF_CACHE_MAX) _bufCache.delete(_bufCache.keys().next().value);
+    }
+    return buf;
+  }
+
   function playBoosted(url, onended) {
     if (!url || _audioGain === 1) return null;      // default: nothing to do
     const ctx = audioGraph();
     // A suspended context plays nothing. Ask for a resume and let THIS clip go
     // out natively — the next one gets the boost.
     if (!ctx || ctx.state !== 'running') { resumeAudio(); return null; }
-    let buf = _bufCache.get(url);
-    if (!buf) {
-      buf = nativeFetch(url)
-        .then(r => { if (!r.ok) throw new Error('clip fetch failed'); return r.arrayBuffer(); })
-        .then(bytes => decodeAudio(ctx, bytes));
-      buf.catch(() => _bufCache.delete(url));
-      _bufCache.set(url, buf);
-      if (_bufCache.size > BUF_CACHE_MAX) _bufCache.delete(_bufCache.keys().next().value);
-    }
-    return buf.then(buffer => {
-      stopBoosted();
+    stopBoosted();
+    const intent = boostIntent;
+    return bufferFor(url, ctx).then(buffer => {
+      if (intent !== boostIntent) return false;
+      if (ctx.state !== 'running') throw new Error('Audio interrupted');
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(_gainNode);
@@ -245,10 +266,14 @@
       src.start();
       _playing = src;
       return true;
+    }).catch(error => {
+      if (intent !== boostIntent) return false;
+      throw error;
     });
   }
 
   function stopBoosted() {
+    ++boostIntent;
     if (!_playing) return;
     try { _playing.onended = null; _playing.stop(); } catch (e) {}
     _playing = null;
@@ -289,7 +314,140 @@
     setAudioGain(data && data.settings ? data.settings.audio_volume : 1);
   }).catch(() => {});
 
+  // One short-clip player for review, translation and chat. A new intent
+  // cancels both native playback and pending retries before selecting a clip.
+  function createClipPlayer() {
+    const clips = new Map();
+    let current = null;
+
+    function element(url) {
+      const cached = clips.get(url);
+      if (cached && !cached.error) return cached;
+      const el = new Audio(url);
+      el.onerror = () => {
+        if (clips.get(url) === el) clips.delete(url);
+        // play() only rejects startup failures. A later stream failure
+        // won't emit "ended", so release the controls and notify the caller.
+        if (current?.el === el && current.started) current.fail(el.error);
+      };
+      clips.set(url, el);
+      if (clips.size > 8) clips.delete(clips.keys().next().value);
+      return el;
+    }
+
+    function warm(url) {
+      if (navigator.connection?.saveData || !navigator.onLine) return;
+      if (_audioGain !== 1 && _actx?.state === 'running') {
+        bufferFor(url, _actx).catch(() => {});
+      } else {
+        element(url).preload = 'auto';
+      }
+    }
+
+    function stop() {
+      const old = current;
+      current = null;
+      stopBoosted();
+      if (!old) return;
+      if (old.el) {
+        old.el.onended = null;
+        old.el.pause();
+      }
+      old.btn?.classList.remove('playing');
+      old.btn?.removeAttribute('aria-busy');
+    }
+
+    function play(url, btn, onError, onEnd) {
+      stop();
+      const request = current = { url, btn, fail };
+      function fail(error) {
+        if (request !== current) return;
+        stop();
+        onError?.(error);
+      }
+      const finish = () => {
+        if (request !== current) return;
+        stop();
+        onEnd?.();
+      };
+      btn?.classList.add('playing');
+      btn?.setAttribute('aria-busy', 'true');
+      const started = () => {
+        if (request !== current) return;
+        request.started = true;
+        btn?.removeAttribute('aria-busy');
+      };
+
+      function native(retry) {
+        if (request !== current) return;
+        const el = request.el = element(url);
+        el.onended = finish;
+        try { el.currentTime = 0; } catch {}
+        el.play().then(started).catch(err => {
+          if (request !== current) return;
+          if (err.name !== 'NotAllowedError') {
+            clips.delete(url);
+            if (!retry) return native(true);
+          }
+          fail(err);
+        });
+      }
+
+      let boosted;
+      try { boosted = playBoosted(url, finish); } catch {}
+      if (boosted) boosted.then(started, () => native(false));
+      else native(false);
+    }
+
+    function toggleCard(id, btn) {
+      if (!id) return;
+      if (current?.btn === btn) return stop();
+      play('/api/audio/' + id, btn);
+    }
+
+    function speak(text, lang, onError) {
+      if (!text) return;
+      play('/api/tts?text=' + encodeURIComponent(text.slice(0, 200)) + '&lang=' + encodeURIComponent(lang), null, onError);
+    }
+
+    function forget(url) {
+      if (current?.url === url) stop();
+      clips.delete(url);
+      _bufCache.delete(url);
+    }
+
+    return { play, stop, warm, forget, toggleCard, speak };
+  }
+
+  const clips = createClipPlayer();
+  window.addEventListener('pagehide', clips.stop);
+
+  // XP and goal fallback belong to the learner, language and local day.
+  function localDay() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function dailyKey(key) {
+    const data = snapshot?.data;
+    return JSON.stringify([key, data?.me?.username, data?.settings?.default_target_lang]);
+  }
+
+  function dailyValue(key) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(dailyKey(key)));
+      return cached?.date === localDay() ? cached : null;
+    } catch { return null; }
+  }
+
+  function saveDailyValue(key, value) {
+    try { localStorage.setItem(dailyKey(key), JSON.stringify({ ...value, date: localDay() })); } catch {}
+  }
+
   window.CantoShell = {
+    localDay, dailyValue, saveDailyValue,
+    clips,
     ready,
     applyAudioSession,
     playBoosted,           // play a clip URL through the gain graph, or null
@@ -444,14 +602,15 @@
       }
     };
     wrap.append(pill, menu);
-    const slot = matchMedia('(max-width: 1199px)').matches
-      ? document.querySelector('[data-lang-slot]')
-      : document.querySelector('[data-lang-slot-rail]');
-    if (slot) slot.appendChild(wrap);
-    else {
-      const menuSlot = document.querySelector('[data-shell-lang-slot]');
-      if (menuSlot) menuSlot.appendChild(wrap);
+    const mobile = matchMedia('(max-width: 1199px)');
+    function placeControl() {
+      const slot = mobile.matches
+        ? document.querySelector('[data-lang-slot], [data-shell-lang-slot]')
+        : document.querySelector('[data-lang-slot-rail]');
+      slot?.appendChild(wrap);
     }
+    placeControl();
+    mobile.addEventListener('change', placeControl);
     syncControl(currentCode);
     window._syncLanguageControl = syncControl;
     document.addEventListener('click', event => {
@@ -473,6 +632,7 @@
         snapshot.data.settings.default_target_lang = code;
         store(snapshot.data);
       }
+      dirty.add('streak');
       if (window._syncLanguageControl) window._syncLanguageControl(code);
       const lang = snapshot.data.languages.find(item => item.code === code);
       document.dispatchEvent(new CustomEvent('langchange', { detail: { code, lang } }));
@@ -515,19 +675,6 @@
   const closeIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   const bellOnIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
   const bellOffIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.6 2.9A7 7 0 0 1 19 9v4m-2 4H3s3-2 3-9c0-.6.1-1.2.3-1.7"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M3 3l18 18"/></svg>';
-  const menuIcons = {
-    quick: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>',
-    browse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    feedback: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
-    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-2.82 1.18V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00-1.18-2.82H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009.92 4.6H10a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9v.08A1.65 1.65 0 0020.91 10H21a2 2 0 010 4h-.09A1.65 1.65 0 0019.4 15z"/></svg>',
-    dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>',
-    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
-    signout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
-  };
-  function menuLink(href, label, icon) {
-    return '<a class="shell-more-item" href="' + href + '">' + menuIcons[icon] + '<span>' + label + '</span></a>';
-  }
-
   function installMoreMenu(data) {
     const navTrigger = document.querySelector('[data-shell-more-trigger]');
     if (document.getElementById('shell-more-overlay')) return;
@@ -549,14 +696,19 @@
       '<button type="button" class="shell-more-close" data-shell-more-close aria-label="Close menu">' + closeIcon + '</button></div>' +
       '<div class="shell-more-lang" data-shell-lang-slot></div>' +
       '<div class="shell-more-list" aria-label="More destinations">' +
-      menuLink('/translate', 'Quick add / translate', 'quick') +
-      menuLink('/textbooks', 'Textbooks', 'book') +
-      menuLink('/browse', 'Browse & decks', 'browse') +
-      menuLink('/feedback', 'Feedback', 'feedback') +
-      menuLink('/settings', 'Settings', 'settings') +
-      (data.me && data.me.is_admin ? menuLink('/admin/dashboard', 'Admin dashboard', 'dashboard') : '') +
       '</div><div class="shell-more-account">' +
-      '<button type="button" class="shell-more-item danger" data-shell-logout>' + menuIcons.signout + '<span>Sign out</span></button></div></div>';
+      '<button type="button" class="shell-more-item danger" data-shell-logout></button></div></div>';
+    // Mirror the rail's secondary destinations, including icon and order.
+    const list = overlay.querySelector('.shell-more-list');
+    for (const link of document.querySelectorAll('[data-secondary-nav] a')) {
+      if (link.classList.contains('nav-admin') && !data.me?.is_admin) continue;
+      const copy = link.cloneNode(true);
+      copy.className = 'shell-more-item';
+      copy.removeAttribute('style');
+      list.appendChild(copy);
+    }
+    overlay.querySelector('[data-shell-logout]').innerHTML =
+      document.querySelector('.nav-foot button').innerHTML;
     const closeButton = overlay.querySelector('[data-shell-more-close]');
     const close = (restoreFocus = true) => {
       if (!overlay.classList.contains('open')) return;

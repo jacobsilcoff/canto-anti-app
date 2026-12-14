@@ -129,10 +129,10 @@ def _gain(script, *, web_audio=True, running=False, decode_fails=False,
     decls += "const AUDIO_GAIN_MIN = 0.5, AUDIO_GAIN_MAX = 3;\n"
     decls += "let _keepArmed = false;\n"
     decls += "\n".join(_extract_decl(src, n) for n in
-                       ("_bufCache", "BUF_CACHE_MAX", "_playing")) + "\n"
+                       ("_bufCache", "BUF_CACHE_MAX", "_playing", "boostIntent")) + "\n"
     fns = "\n".join(_extract(src, d) for d in (
         "function clampGain(", "function audioGraph(", "function resumeAudio(",
-        "function decodeAudio(", "function playBoosted(", "function stopBoosted(",
+        "function decodeAudio(", "function bufferFor(", "function playBoosted(", "function stopBoosted(",
         "function setAudioGain(", "function keepAudioRunning("))
 
     harness = f"""
@@ -303,10 +303,36 @@ def test_audio_volume_setting_is_clamped_server_side():
         assert main._audio_volume(junk) == 1.0
 
 
-def test_the_setting_default_matches_the_client():
-    """Server default and client fallback must agree, or a fresh account's first
-    page load picks a different session type than /api/settings reports."""
-    import inspect
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("saved", "enabled"), [(None, False), ("false", False), ("true", True)])
+async def test_the_setting_default_matches_the_client(monkeypatch, saved, enabled):
     import main
-    src = inspect.getsource(main.get_settings)
-    assert '"audio_mix": (await db.get_setting(user["id"], "audio_mix") or "false") == "true"' in src
+
+    async def settings(uid):
+        assert uid == 1
+        return {"audio_mix": saved, "gemini_api_key": "private-value"}
+
+    async def no_course(uid, lang):
+        return None
+
+    monkeypatch.setattr(main.db, "get_settings_map", settings)
+    monkeypatch.setattr(main.db, "get_active_course_level", no_course)
+    payload = await main.get_settings({"id": 1})
+    assert payload["audio_mix"] is enabled
+    assert _apply(payload) == ("transient" if enabled else "playback")
+    assert "private-value" not in json.dumps(payload)
+
+
+def test_late_boost_never_interrupts_a_newer_clip_or_plays_after_stop():
+    result = _gain("""
+      setAudioGain(2);
+      const first = playBoosted('/first');
+      const second = playBoosted('/second');
+      Promise.all([first, second]).then(async () => {
+        const third = playBoosted('/third');
+        stopBoosted();
+        await third;
+        done(started);
+      });
+    """, running=True)
+    assert result == [{"id": "bytes:/second"}]

@@ -35,8 +35,23 @@
     <span id="deck-toggle-label">All cards</span>
     <span class="deck-toggle-chevron">▾</span>
   </button>
-  <div id="filter-picker-wrap"></div>
   <button class="deck-toggle" id="cards-match-open" type="button" disabled>Quick Match</button>
+  <div class="add-tools">
+    <button class="add-fab" id="add-fab" onclick="toggleAddMenu()" aria-label="Add vocabulary" aria-controls="add-fab-menu" aria-expanded="false">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    </button>
+    <div class="add-fab-menu" id="add-fab-menu">
+      <a href="#" onclick="event.preventDefault();openTranslatePanel()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        Translate &amp; add
+      </a>
+      <a href="#" onclick="event.preventDefault();openCommunityPanel()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        Community Decks
+      </a>
+    </div>
+  </div>
+  <div id="filter-picker-wrap"></div>
 </div>
 <dialog class="vm-dialog" id="cards-match" aria-labelledby="cards-match-title">
   <div class="vm-dialog-head">
@@ -73,7 +88,7 @@
     <div class="icon">🎉</div>
     <h2>All caught up!</h2>
     <p id="caughtup-msg">No cards due right now.</p>
-    <button class="cta-btn" onclick="loadSession('all')">Practice Anyway</button>
+    <button class="cta-btn" onclick="loadSession('all')">Practice anyway</button>
     <div class="cefr-dist" id="cefr-dist-caughtup"></div>
   </div>
 </div>
@@ -88,8 +103,8 @@
       <span class="deck-rate-stars" id="done-rate-stars"></span>
     </div>
     <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:4px">
-      <a href="#" class="cta-btn" onclick="event.preventDefault();openTranslatePanel()">Translate More</a>
-      <button class="cta-btn secondary" onclick="loadSession('all')">Practice More</button>
+      <a href="#" class="cta-btn" onclick="event.preventDefault();openTranslatePanel()">Translate &amp; add</a>
+      <button class="cta-btn secondary" onclick="loadSession('all')">Practice more</button>
     </div>
     <div class="cefr-dist" id="cefr-dist-done"></div>
   </div>
@@ -117,16 +132,16 @@
         </div>
         <div class="card-header-right">
           <button class="tutor-flag-btn" id="tutor-flag-btn" onclick="toggleTutorFlag()" title="Flag for tutor review" aria-label="Flag for tutor review">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
           </button>
           <button class="card-edit-btn" onclick="startInlineEdit()" title="Edit card" aria-label="Edit card">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
           </button>
         </div>
       </div>
       <div class="card-prompt-text" id="prompt-text"></div>
       <div class="card-answer" id="card-answer" style="display:none"></div>
-      <div class="card-inline-edit" id="card-inline-edit">
+      <div class="card-inline-edit" id="card-inline-edit" style="display:none">
         <input class="edit-input" id="inline-source" placeholder="English">
         <input class="edit-input" id="inline-target" placeholder="Target" style="font-size:1.1rem">
         <input class="edit-input" id="inline-roman" placeholder="Romanization">
@@ -152,7 +167,7 @@
     </div>
 
     <div id="pre-reveal">
-      <button class="reveal-btn" onclick="revealCard()">Show Answer</button>
+      <button class="reveal-btn" onclick="revealCard()">Show answer</button>
       <p class="rating-hint">Press <kbd>Space</kbd> or <kbd>Enter</kbd> to reveal</p>
     </div>
 
@@ -163,24 +178,23 @@
         <button class="rating-btn good" onclick="rate('good')">Good <span class="key-hint">[ 3 ]</span></button>
         <button class="rating-btn easy" onclick="rate('easy')">Easy <span class="key-hint">[ 4 ]</span></button>
       </div>
-      <div class="card-meta-actions" id="card-meta-actions">
-        <div class="meta-priority-row">
-          <span class="meta-priority-label">Priority</span>
-          <div id="review-priority-dots"></div>
+      <details class="review-options">
+        <summary>Card options</summary>
+        <div class="card-meta-actions" id="card-meta-actions">
+          <div class="meta-priority-row">
+            <span class="meta-priority-label">Priority</span>
+            <div id="review-priority-dots"></div>
+          </div>
+          <button class="meta-action-btn danger" onclick="confirmReset()">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.7"/></svg>
+            Reset &amp; deprioritize
+          </button>
+          <button class="meta-action-btn danger" id="meta-suspend-btn" onclick="confirmSuspend()" style="display:none">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+            Suspend
+          </button>
         </div>
-        <button class="meta-action-btn" id="meta-tutor-btn" onclick="toggleTutorFlag()">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-          Flag for tutor
-        </button>
-        <button class="meta-action-btn danger" onclick="confirmReset()">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.7"/></svg>
-          Reset &amp; deprioritize
-        </button>
-        <button class="meta-action-btn danger" id="meta-suspend-btn" onclick="confirmSuspend()" style="display:none">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-          Suspend
-        </button>
-      </div>
+      </details>
     </div>
   </div>
 </div>
@@ -206,20 +220,6 @@
 <script src="/static/pages/vocab-match.js"></script>
 <script src="/static/pages/cards.js"></script>
 <div class="xp-pop" id="xp-pop"></div>
-
-<button class="add-fab" id="add-fab" onclick="toggleAddMenu()" aria-label="Add vocabulary">
-  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-</button>
-<div class="add-fab-menu" id="add-fab-menu">
-  <a href="#" onclick="event.preventDefault();openTranslatePanel()">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-    Translate
-  </a>
-  <a href="#" onclick="event.preventDefault();openCommunityPanel()">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-    Community Decks
-  </a>
-</div>
 
 <!-- ── Translate panel ── -->
 <div class="panel-overlay" id="translate-panel">

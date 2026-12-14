@@ -4,7 +4,6 @@
   let targetLang = 'yue';
   let sourceIsTarget = false;          // false: en → target, true: target → en
   let currentCardId = null;
-  let audioEl = null;
   let allLabels = [];
   let stickyPicker = null;
   let savedNotes = '';
@@ -98,7 +97,7 @@
     aiNotes = '';
     currentCardId = null;
     lastTranslation = null;
-    if (audioEl) { audioEl.pause(); audioEl = null; }
+    CantoShell.clips.stop();
     document.getElementById('audio-btn').classList.remove('playing');
   }
 
@@ -371,71 +370,16 @@
     ind.classList.add('show');
     setTimeout(() => ind.classList.remove('show'), 3000);
 
-    if (audioEl) { audioEl.pause(); audioEl = null; }
+    CantoShell.clips.stop();
     document.getElementById('audio-btn').classList.remove('playing');
   }
 
   // ── Audio ────────────────────────────────────────────────────────────────
   function playAudio() {
-    if (!currentCardId) return;
-    if (audioEl && !audioEl.paused) {
-      audioEl.pause();
-      document.getElementById('audio-btn').classList.remove('playing');
-      return;
-    }
-    const _url = `/api/audio/${currentCardId}`;
-    const _clear = () => document.getElementById('audio-btn').classList.remove('playing');
-    let _b = null;
-    try { _b = CantoShell.playBoosted(_url, _clear); } catch {}
-    if (_b) {
-      document.getElementById('audio-btn').classList.add('playing');
-      _b.catch(_clear);
-      return;
-    }
-    audioEl = new Audio(_url);
-    document.getElementById('audio-btn').classList.add('playing');
-    audioEl.onended = () => document.getElementById('audio-btn').classList.remove('playing');
-    // Without a catch the button sticks in 'playing' forever and the failure
-    // is invisible — audio is synthesised lazily, so it can fail transiently.
-    audioEl.play().catch(() => {
-      document.getElementById('audio-btn').classList.remove('playing');
-    });
+    CantoShell.clips.toggleCard(currentCardId, document.getElementById('audio-btn'));
   }
 
   // ── Misc ─────────────────────────────────────────────────────────────────
-  async function loadDueCount() {
-    try {
-      const { count } = await fetch('/api/cards/due-count').then(r => r.json());
-      if (count > 0) {
-        document.querySelectorAll('.due-badge').forEach(b => {
-          b.textContent = count; b.classList.add('visible');
-        });
-      }
-    } catch {}
-  }
-
-
-  async function loadStreak() {
-    try {
-      const { streak, points } = await fetch('/api/streak').then(r => r.json());
-      if (window.renderHeaderStats) { window.renderHeaderStats(streak || 0, points || 0); return; }
-      const _flame = `<svg viewBox="0 0 16 20" width="13" height="16" aria-hidden="true"><path fill="#f4702a" d="M8 0C5.5 3.5 3 6.5 3 10.5a5 5 0 0010 0c0-2-.9-3.8-1.8-4.8-.4 1.6-1.1 2.6-2 2.2.4-2.5.2-5.2-1.2-7.9z"/></svg>`;
-      const _star  = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path fill="#f0b429" d="M10 1l2.2 6.8H19l-5.6 4.1 2.1 6.6L10 14.4l-5.5 4.1 2.1-6.6L1 7.8h6.8z"/></svg>`;
-      const fmtN = n => n >= 10000 ? Math.round(n/1000)+'k' : n >= 1000 ? (n/1000).toFixed(1).replace(/\.0$/,'')+'k' : String(n);
-      const numSpan = n => { const s=fmtN(n),f=n.toLocaleString(); return s===f?s:`<span style="cursor:pointer" title="${f}" onclick="this.textContent=this.textContent==='${s}'?'${f}':'${s}'">${s}</span>`; };
-      const ic = n => `<span style="display:inline-flex;align-items:center;gap:3px">${n}</span>`;
-      const parts = [];
-      if (streak > 0) parts.push(ic(`${numSpan(streak)} ${_flame}`));
-      if (points > 0) parts.push(ic(`${numSpan(points)} ${_star}`));
-      if (parts.length) {
-        document.querySelectorAll('.streak-display').forEach(el => {
-          el.innerHTML = parts.join('<span style="opacity:0.4;margin:0 4px">·</span>');
-          el.style.display = '';
-        });
-      }
-    } catch {}
-  }
-
   async function loadSettings() {
     try {
       const s = await fetch('/api/settings').then(r => r.json());
@@ -444,21 +388,12 @@
     } catch {}
   }
 
-
-
   function showToast(msg) {
     const t = document.getElementById('toast');
     t.textContent = msg;
     t.classList.add('show');
     setTimeout(() => t.classList.remove('show'), 4000);
   }
-
-  document.addEventListener('click', e => {
-    if (!e.target.closest('header')) {
-      const dd = document.getElementById('nav-dropdown');
-      if (dd) dd.classList.remove('open');
-    }
-  });
 
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -467,15 +402,11 @@
     }
   });
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
-  }
-
   (async () => {
     await loadLanguages();
-    await Promise.all([loadSettings(), loadDueCount(), loadLabels(), loadStreak()]);
+    await Promise.all([loadSettings(), loadLabels()]);
   })();
 
   document.addEventListener('langchange', function () {
-    loadSettings(); loadDueCount();
+    loadSettings(); fetch('/api/cards/due-count').catch(() => {});
   });

@@ -518,3 +518,55 @@ async def test_resend_does_not_send_if_already_verified(client, monkeypatch):
     assert res.status_code == 200
     # Already verified — no email should be sent.
     assert len(sent) == 0
+
+
+@pytest.mark.asyncio
+async def test_study_home_lesson_and_audio_are_owned_and_language_scoped(client):
+    user = await _authenticate_test_client(client)
+    uid = user["id"]
+    other = await db.create_user("study-other", "unused")
+    for owner, lang in [(other, "yue"), (uid, "fr")]:
+        course = await db.create_course(owner, lang, "A1")
+        await db.create_lesson(course, 1, "Wrong lesson", "", [], {}, "")
+    assert (await client.get("/api/study/next-lesson")).json() is None
+    course = await db.create_course(uid, "yue", "A1")
+    first = await db.create_lesson(course, 1, "First", "", [], {}, "")
+    second = await db.create_lesson(course, 2, "Second", "", [], {}, "")
+    assert (await client.get("/api/study/next-lesson")).json()["id"] == first
+    await db.complete_lesson(uid, first, 90)
+    assert (await client.get("/api/study/next-lesson")).json()["id"] == second
+
+    foreign_card = await db.create_card(other, "a", "b", audio_data=b"private")
+    assert (await client.get(f"/api/audio/{foreign_card}")).status_code == 404
+    card = await db.create_card(uid, "morning", "早晨", audio_data=b"abcdef")
+    url = f"/api/audio/{card}"
+    probe = await client.get(url, headers={"Range": "bytes=0-1"})
+    assert probe.status_code == 206
+    assert probe.content == b"ab"
+    assert probe.headers["content-range"] == "bytes 0-1/6"
+    assert (await client.get(url, headers={"If-None-Match": probe.headers["etag"]})).status_code == 304
+    await db.set_audio(uid, card, b"stale", "old word")
+    assert (await client.get(url)).content == b"abcdef"
+
+
+@pytest.mark.asyncio
+async def test_reader_audio_only_writes_to_owned_sentences(client, monkeypatch):
+    user = await _authenticate_test_client(client)
+    other = await db.create_user("reader-other", "unused")
+    foreign = await db.create_reader_text(other, "Other", "", "早晨", "yue")
+    own = await db.create_reader_text(user["id"], "Morning", "", "早晨", "yue")
+    calls = []
+
+    async def fake(uid, text, lang):
+        calls.append((uid, text, lang))
+        return b"test clip"
+
+    monkeypatch.setattr(main.audio, "playback_clip", fake)
+    payload = {"text": "早晨", "target_lang": "yue", "sentence_idx": 0}
+    path = "/api/reader/tts"
+    assert (await client.post(path, json={**payload, "text_id": foreign})).status_code == 404
+    assert (await client.post(path, json=payload)).status_code == 400
+    assert (await client.post(path, json={**payload, "text_id": own})).content == b"test clip"
+    assert calls == [(user["id"], "早晨", "yue")]
+    assert await db.get_sentence_audio(other, foreign, 0) is None
+    assert await db.get_sentence_audio(user["id"], own, 0) == b"test clip"

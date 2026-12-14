@@ -603,13 +603,13 @@ def _build_nav(active: str = "", tabbar: bool = True) -> tuple[str, str]:
         link("/reader",   "Reader",     "reader"),
     ]
     secondary_links = [
+        link("/translate", "Translate", "translate"),
         link("/textbooks", "Textbooks", "book"),
-        link("/browse",   "Browse",     "browse"),
+        link("/browse",   "Browse decks", "browse"),
         link("/feedback", "Feedback",   "feedback"),
         link("/settings", "Settings",   "settings"),
         admin_link("/admin/dashboard", "Dashboard", "dashboard"),
     ]
-    nav_links = primary_links + secondary_links
     signout_btn = (
         '    <button class="nav-link" onclick="doLogout()" '
         'style="border:none;cursor:pointer;background:none" title="Sign out">\n'
@@ -649,7 +649,7 @@ def _build_nav(active: str = "", tabbar: bool = True) -> tuple[str, str]:
         + "\n".join(primary_links) + "\n"
         "    </div>\n"
         "    <div class=\"nav-more-label\">More</div>\n"
-        "    <div class=\"nav-group\">\n"
+        "    <div class=\"nav-group\" data-secondary-nav>\n"
         + "\n".join(secondary_links) + "\n"
         "    </div>\n"
         "    <div class=\"nav-foot\">\n"
@@ -663,421 +663,6 @@ def _build_nav(active: str = "", tabbar: bool = True) -> tuple[str, str]:
         "</script>\n"
     )
     return header_html, tabbar_html
-
-
-_LANG_WIDGET = """
-<script>
-(function () {
-  // Cached fetches: the language list only changes on deploy (keyed by asset
-  // version), settings get a short TTL. Cuts two blocking round-trips from
-  // every page navigation; applyLang invalidates the settings entry.
-  function cachedJson(key, url, ttl) {
-    var hit = null;
-    try { hit = JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (e) {}
-    if (hit && hit.d != null && (Date.now() - hit.t < ttl)) return Promise.resolve(hit.d);
-    return fetch(url).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-      if (d != null) { try { sessionStorage.setItem(key, JSON.stringify({ t: Date.now(), d: d })); } catch (e) {} }
-      return d;
-    });
-  }
-  Promise.all([
-    cachedJson('nav:langs:' + (window.__VERSION__ || ''), '/api/languages', 86400000),
-    cachedJson('nav:settings', '/api/settings', 60000),
-  ]).then(function (results) {
-    var langRes = results[0]; var settingsRes = results[1];
-    if (!langRes || !settingsRes) return;
-    var langs = langRes.languages || [];
-    var currentCode = settingsRes.default_target_lang || 'yue';
-    var current = langs.find(function (l) { return l.code === currentCode; }) || { name: currentCode, flag: '🌐' };
-    if (langs.length < 2) return;  // nothing to switch to
-    // Alphabetize so options are easy to scan.
-    langs = langs.slice().sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
-
-    var wrap = document.createElement('div');
-    wrap.style.cssText = 'position:relative;display:inline-flex;align-items:center;';
-
-    var pill = document.createElement('button');
-    pill.id = 'lang-pill';
-    pill.title = 'Change learning language';
-    pill.style.cssText = 'background:var(--surface);border:1px solid var(--border);border-radius:999px;'
-      + 'padding:3px 9px 3px 7px;font-size:0.7em;font-weight:600;cursor:pointer;'
-      + 'display:inline-flex;align-items:center;gap:4px;color:var(--text);line-height:1.4;'
-      + 'margin-left:8px;white-space:nowrap;vertical-align:middle;';
-    // Split flag and name into separate spans so CSS can hide the name on narrow screens
-    // (below 760px the nav collapses and only the flag emoji + chevron remain visible).
-    var flagSpan = document.createElement('span');
-    flagSpan.textContent = current.flag || '🌐';
-    var nameSpan = document.createElement('span');
-    nameSpan.className = 'lang-pill-name';
-    nameSpan.textContent = current.name;
-    var chevronSpan = document.createElement('span');
-    chevronSpan.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
-    pill.appendChild(flagSpan);
-    pill.appendChild(nameSpan);
-    pill.appendChild(chevronSpan);
-
-    var dd = document.createElement('div');
-    // Grid laid out column-by-column (fill a column top-to-bottom, then wrap to
-    // the next). Column/row counts are computed at show time from the viewport
-    // (layoutDropdown) so all options try to stay on screen, growing taller
-    // before wider and falling back to vertical scroll when they can't fit.
-    dd.style.cssText = 'display:none;position:fixed;box-sizing:border-box;'
-      + 'background:var(--surface);border:1px solid var(--border);border-radius:10px;'
-      + 'box-shadow:var(--shadow-pop);z-index:2000;padding:4px;max-height:84vh;overflow-y:auto;'
-      + 'grid-auto-flow:column;';
-
-    // Apply a language switch: persist it, update the pill + dropdown, and let
-    // every page react via the 'langchange' event. Shared by the dropdown and
-    // window.setAppLanguage (called when e.g. importing a deck in another lang).
-    function applyLang(l) {
-      try { sessionStorage.removeItem('nav:settings'); sessionStorage.removeItem('nav:due'); } catch (e) {}
-      return fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ default_target_lang: l.code }),
-      }).then(function () {
-        flagSpan.textContent = l.flag || '🌐';
-        nameSpan.textContent = l.name;
-        dd.style.display = 'none';
-        var opts = dd.querySelectorAll('[data-code]');
-        for (var i = 0; i < opts.length; i++) {
-          var oc = opts[i].dataset.code;
-          opts[i].querySelector('span').textContent = (oc === l.code ? '✓' : '');
-          opts[i].style.color = (oc === l.code ? 'var(--primary)' : 'var(--text)');
-        }
-        currentCode = l.code;
-        document.dispatchEvent(new CustomEvent('langchange', { detail: { code: l.code, lang: l } }));
-      });
-    }
-    // Public helper so other UI (deck import, etc.) can switch the learning
-    // language without a full page reload. Returns a promise<boolean> (did switch).
-    window.setAppLanguage = function (code) {
-      if (!code || code === currentCode) return Promise.resolve(false);
-      var l = langs.find(function (x) { return x.code === code; });
-      if (!l) return Promise.resolve(false);
-      return applyLang(l).then(function () { return true; }).catch(function () { return false; });
-    };
-
-    langs.forEach(function (l) {
-      var opt = document.createElement('div');
-      opt.dataset.code = l.code;
-      opt.style.cssText = 'padding:9px 12px;cursor:pointer;font-size:0.85em;border-radius:6px;'
-        + 'font-weight:500;display:flex;align-items:center;gap:8px;break-inside:avoid;'
-        + 'color:' + (l.code === currentCode ? 'var(--primary)' : 'var(--text)') + ';';
-      var check = document.createElement('span');
-      check.style.cssText = 'width:14px;font-size:0.8em;flex-shrink:0;';
-      check.textContent = l.code === currentCode ? '✓' : '';
-      opt.appendChild(check);
-      var lbl = document.createElement('span');
-      lbl.textContent = (l.flag ? l.flag + ' ' : '') + l.name;
-      opt.appendChild(lbl);
-      opt.addEventListener('mouseenter', function () { opt.style.background = 'var(--bg)'; });
-      opt.addEventListener('mouseleave', function () { opt.style.background = ''; });
-      opt.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (l.code === currentCode) { dd.style.display = 'none'; return; }
-        opt.style.opacity = '0.5';
-        opt.style.pointerEvents = 'none';
-        pill.style.pointerEvents = 'none';
-        applyLang(l).catch(function () {}).then(function () {
-          opt.style.opacity = '';
-          opt.style.pointerEvents = '';
-          pill.style.pointerEvents = '';
-        });
-      });
-      dd.appendChild(opt);
-    });
-
-    // Compute a column-first grid that fills vertical space first, adds columns
-    // only as needed, stays within the viewport width, and falls back to a
-    // vertical scroll when even the widest fit can't hold everything.
-    function layoutDropdown() {
-      var n = langs.length;
-      var rowH = 36, colW = 168;
-      var availH = window.innerHeight * 0.84 - 16;
-      var availW = window.innerWidth - 16;
-      var maxRows = Math.max(4, Math.floor(availH / rowH));
-      var maxCols = Math.max(1, Math.floor(availW / colW));
-      var cols = Math.max(1, Math.min(maxCols, Math.ceil(n / maxRows)));
-      var rows = Math.ceil(n / cols);
-      dd.style.gridTemplateRows = 'repeat(' + rows + ', auto)';
-      dd.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
-      dd.style.width = Math.min(cols * colW, availW) + 'px';
-    }
-
-    pill.addEventListener('click', function (e) {
-      e.stopPropagation();
-      var show = dd.style.display === 'none';
-      if (show) {
-        layoutDropdown();
-        dd.style.display = 'grid';
-        var pr = pill.getBoundingClientRect();
-        dd.style.top = (pr.bottom + 6) + 'px';
-        dd.style.left = '0'; dd.style.right = 'auto';
-        var dr = dd.getBoundingClientRect();
-        var centerX = pr.left + pr.width / 2 - dr.width / 2;
-        var clampedX = Math.max(8, Math.min(centerX, window.innerWidth - dr.width - 8));
-        dd.style.left = clampedX + 'px';
-        // Clamp vertically too: the pill can sit near the bottom of the
-        // viewport (e.g. the desktop left-rail footer), where anchoring
-        // purely below the pill would push the dropdown off the bottom of
-        // the page. Prefer opening upward in that case.
-        var maxTop = window.innerHeight - dr.height - 8;
-        var clampedY = Math.max(8, Math.min(pr.bottom + 6, maxTop));
-        dd.style.top = clampedY + 'px';
-      } else {
-        dd.style.display = 'none';
-      }
-    });
-    document.addEventListener('click', function () { dd.style.display = 'none'; });
-
-    wrap.appendChild(pill);
-    wrap.appendChild(dd);
-
-    // Mobile (<1200px): the top bar is gone, so a page hosts the pill in its
-    // own content via [data-lang-slot] (the Home greeting row). Desktop: the
-    // pill lives in the left-rail footer ([data-lang-slot-rail]). Fallback to
-    // the header h1 if neither slot exists.
-    var mobile = matchMedia('(max-width: 1199px)').matches;
-    var slot = mobile ? document.querySelector('[data-lang-slot]')
-                      : document.querySelector('[data-lang-slot-rail]');
-    if (slot) {
-      pill.style.marginLeft = '0';
-      pill.style.fontSize = '0.82rem';
-      pill.style.padding = '5px 12px 5px 9px';
-      slot.appendChild(wrap);
-    } else {
-      var h1 = document.querySelector('header h1');
-      if (h1) h1.appendChild(wrap);
-    }
-  }).catch(function () {});
-})();
-</script>
-"""
-
-_PLAN_WIDGET = """
-<script>
-(function () {
-  fetch('/api/billing/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-    if (!d) return;
-    var h1 = document.querySelector('header h1');
-    if (h1 && !document.getElementById('plan-pill')) {
-      var label = d.unlimited ? '\\u221E' : (d.plan === 'pro' ? 'Pro' : 'Free');
-      var pill = document.createElement('a');
-      pill.id = 'plan-pill';
-      pill.href = '/settings#plan-section';
-      pill.textContent = label;
-      pill.title = 'Your plan: ' + label + ' \\u2014 manage in Settings';
-      var hot = (d.plan === 'pro' || d.unlimited);
-      pill.style.cssText = 'margin-left:8px;font-size:0.6em;font-weight:700;padding:2px 9px;border-radius:999px;'
-        + 'text-decoration:none;vertical-align:middle;letter-spacing:0.02em;'
-        + (hot ? 'background:var(--primary);color:#fff;' : 'background:var(--border);color:var(--text-muted);');
-      h1.appendChild(pill);
-    }
-    if (d.billing_enabled && !d.unlimited && d.plan === 'free'
-        && location.pathname !== '/settings'
-        && !localStorage.getItem('canto_hide_upgrade')) {
-      var bar = document.createElement('div');
-      bar.style.cssText = 'display:flex;align-items:center;gap:12px;justify-content:center;flex-wrap:wrap;'
-        + 'padding:8px 16px;background:var(--primary);color:#fff;font-size:0.9rem;';
-      var msg = document.createElement('span');
-      msg.textContent = "You're on the Free plan (" + d.used + "/" + d.limit
-        + " AI uses this month). Upgrade to Pro for " + d.pro_limit + "/month.";
-      var up = document.createElement('button');
-      up.textContent = 'Upgrade \\u2014 $5/mo';
-      up.style.cssText = 'background:#fff;color:var(--primary);border:none;border-radius:6px;'
-        + 'padding:5px 12px;font-weight:600;cursor:pointer;';
-      up.onclick = function () {
-        up.disabled = true;
-        fetch('/api/billing/checkout', { method: 'POST' }).then(function (r) { return r.json(); })
-          .then(function (b) { if (b && b.url) { location.href = b.url; } else { up.disabled = false; } })
-          .catch(function () { up.disabled = false; });
-      };
-      var x = document.createElement('button');
-      x.textContent = '\\u2715';
-      x.title = 'Dismiss';
-      x.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;font-size:1rem;line-height:1;';
-      x.onclick = function () { localStorage.setItem('canto_hide_upgrade', '1'); bar.remove(); };
-      bar.appendChild(msg); bar.appendChild(up); bar.appendChild(x);
-      document.body.insertBefore(bar, document.body.firstChild);
-    }
-  }).catch(function () {});
-})();
-</script>
-"""
-
-_NOTIF_WIDGET = """
-<script>
-// ── Notification badge polling ────────────────────────────────────────────────
-(function () {
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(function () {});
-  }
-  function _updateNotifBadges(total) {
-    document.querySelectorAll('.notif-badge').forEach(function (b) {
-      b.textContent = total > 99 ? '99+' : String(total);
-      b.classList.toggle('visible', total > 0);
-    });
-  }
-  function _loadNotifCounts() {
-    fetch('/api/notifications/counts')
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) {
-        if (!d) return;
-        _updateNotifBadges((d.unread_messages || 0) + (d.friend_requests || 0));
-      })
-      .catch(function () {});
-  }
-  _loadNotifCounts();
-  setInterval(function () { if (!document.hidden) _loadNotifCounts(); }, 60000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) _loadNotifCounts(); });
-  window._refreshNotifCounts = _loadNotifCounts;
-})();
-
-// ── Push notification helpers (global — used by .notif-bell-btn on any page) ──
-const _SVG_BELL_ON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`;
-const _SVG_BELL_OFF = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.56 2.9A7 7 0 0 1 19 9v4m-2 4H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
-
-function _urlBase64ToUint8Array(s) {
-  const padding = '='.repeat((4 - s.length % 4) % 4);
-  const b64 = (s + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(b64);
-  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
-}
-
-function _syncBellState() {
-  const supported = 'Notification' in window && 'PushManager' in window && 'serviceWorker' in navigator;
-  const perm = supported ? Notification.permission : 'denied';
-  const subscribed = localStorage.getItem('push_subscribed') === '1';
-  const on = supported && perm === 'granted' && subscribed;
-  document.querySelectorAll('.notif-bell-btn').forEach(btn => {
-    btn.innerHTML = on ? _SVG_BELL_ON : _SVG_BELL_OFF;
-    btn.classList.toggle('enabled', on);
-    btn.title = !supported ? 'Push notifications not supported in this browser'
-      : perm === 'denied' ? 'Notifications blocked — change in browser settings'
-      : on ? 'Notifications on — tap to turn off'
-      : 'Enable push notifications';
-  });
-  document.querySelectorAll('.notif-status-desc').forEach(el => {
-    el.textContent = !supported ? 'Not supported in this browser'
-      : perm === 'denied' ? 'Blocked — change in browser or OS settings'
-      : on ? 'On — you will be notified about messages and friend requests'
-      : 'Off';
-  });
-}
-
-async function _verifyBellState() {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-  try {
-    const reg = await navigator.serviceWorker.getRegistration('/');
-    if (!reg) return;
-    const sub = await reg.pushManager.getSubscription();
-    localStorage.setItem('push_subscribed', (!!sub && Notification.permission === 'granted') ? '1' : '0');
-    _syncBellState();
-  } catch { /* leave cached state */ }
-}
-
-async function _getSwRegistration() {
-  const existing = await navigator.serviceWorker.getRegistration('/');
-  if (existing && existing.active) return existing;
-  return Promise.race([
-    navigator.serviceWorker.ready,
-    new Promise((_, rej) => setTimeout(() => rej(new Error('Service worker not ready — reload and try again')), 15000)),
-  ]);
-}
-
-async function toggleNotifications() {
-  const _toast = typeof showToast === 'function' ? showToast : () => {};
-  const btns = [...document.querySelectorAll('.notif-bell-btn')];
-  if (!('Notification' in window) || !('PushManager' in window) || !('serviceWorker' in navigator)) {
-    _toast(/iPad|iPhone|iPod/.test(navigator.userAgent)
-      ? 'Open Settings → Safari and allow notifications, or add the app to your Home Screen.'
-      : 'Push notifications are not supported in this browser.');
-    return;
-  }
-  if (Notification.permission === 'denied') {
-    _toast('Notifications are blocked. Go to your browser or OS settings to re-enable.');
-    return;
-  }
-  if (Notification.permission === 'granted') {
-    btns.forEach(b => { b.disabled = true; });
-    try {
-      const reg = await _getSwRegistration();
-      const sub = await reg.pushManager.getSubscription();
-      if (sub) {
-        const json = sub.toJSON();
-        await sub.unsubscribe();
-        await fetch('/api/push/subscribe', {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ endpoint: json.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth }),
-        }).catch(() => {});
-        localStorage.setItem('push_subscribed', '0');
-        _toast('Notifications turned off.');
-        btns.forEach(b => { b.disabled = false; });
-        _syncBellState();
-        return;
-      }
-    } catch (e) {
-      _toast('Error: ' + (e.message || 'could not check subscription'));
-      btns.forEach(b => { b.disabled = false; });
-      return;
-    }
-    btns.forEach(b => { b.disabled = false; });
-  }
-  // iOS REQUIREMENT: requestPermission() must be the FIRST await from the click handler.
-  let perm;
-  try { perm = await Notification.requestPermission(); }
-  catch (e) { _toast('Permission request failed: ' + (e.message || 'unknown')); return; }
-  if (perm !== 'granted') { _toast('Notification permission not granted.'); _syncBellState(); return; }
-  btns.forEach(b => { b.disabled = true; });
-  try {
-    const { public_key } = await fetch('/api/push/vapid-public-key').then(r => r.json());
-    const reg = await _getSwRegistration();
-    const newSub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: _urlBase64ToUint8Array(public_key) });
-    const j = newSub.toJSON();
-    await fetch('/api/push/subscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth }),
-    });
-    localStorage.setItem('push_subscribed', '1');
-    _syncBellState();
-    _toast('Notifications enabled!');
-  } catch (e) {
-    localStorage.setItem('push_subscribed', '0');
-    _toast('Could not subscribe: ' + (e.message || 'unknown error'));
-  }
-  btns.forEach(b => { b.disabled = false; });
-  _syncBellState();
-}
-
-_syncBellState();
-_verifyBellState();
-
-// ── Offline / online indicator ────────────────────────────────────────────────
-(function () {
-  function _setOfflineBanner(offline) {
-    var el = document.getElementById('_sw-offline-bar');
-    if (offline) {
-      if (el) return;
-      el = document.createElement('div');
-      el.id = '_sw-offline-bar';
-      el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9998;'
-        + 'background:#ef4444;color:#fff;text-align:center;padding:6px 16px;'
-        + 'font-size:0.82rem;font-weight:600;letter-spacing:0.01em;';
-      el.textContent = "You’re offline — studying still works, changes will sync when reconnected";
-      document.body.insertBefore(el, document.body.firstChild);
-    } else {
-      if (el) el.remove();
-    }
-  }
-  if (!navigator.onLine) _setOfflineBanner(true);
-  window.addEventListener('offline', function () { _setOfflineBanner(true); });
-  window.addEventListener('online',  function () { _setOfflineBanner(false); });
-})();
-</script>
-"""
 
 
 _TOUR_WIDGET = """
@@ -2268,15 +1853,16 @@ async def backfill_classifiers(
 
 @app.get("/api/settings")
 async def get_settings(user: dict = Depends(current_user)):
-    new_cards_per_day = int(await db.get_setting(user["id"], "new_cards_per_day") or 20)
-    default_target_lang = await db.get_setting(user["id"], "default_target_lang") or "yue"
-    auto_add_reader_vocab = (await db.get_setting(user["id"], "auto_add_reader_vocab") or "false") == "true"
-    audio_show_romanization = (await db.get_setting(user["id"], "audio_show_romanization") or "true") == "true"
-    has_api_key = bool(await db.get_setting(user["id"], "gemini_api_key"))
-    tour_seen = await db.get_setting(user["id"], "tour_seen") or "0"
-    default_reader_difficulty = await db.get_setting(user["id"], "default_reader_difficulty") or "B1"
-    lesson_buffer = max(0, min(10, int(await db.get_setting(user["id"], "lesson_buffer") or 3)))
-    populate_min_score = max(0.0, min(1.0, float(await db.get_setting(user["id"], "populate_min_score") or 0.55)))
+    prefs = await db.get_settings_map(user["id"])
+    new_cards_per_day = int(prefs.get("new_cards_per_day") or 20)
+    default_target_lang = prefs.get("default_target_lang") or "yue"
+    auto_add_reader_vocab = (prefs.get("auto_add_reader_vocab") or "false") == "true"
+    audio_show_romanization = (prefs.get("audio_show_romanization") or "true") == "true"
+    has_api_key = bool(prefs.get("gemini_api_key"))
+    tour_seen = prefs.get("tour_seen") or "0"
+    default_reader_difficulty = prefs.get("default_reader_difficulty") or "B1"
+    lesson_buffer = max(0, min(10, int(prefs.get("lesson_buffer") or 3)))
+    populate_min_score = max(0.0, min(1.0, float(prefs.get("populate_min_score") or 0.55)))
     course_level = await db.get_active_course_level(user["id"], default_target_lang)
     return {
         "new_cards_per_day": new_cards_per_day,
@@ -2290,47 +1876,47 @@ async def get_settings(user: dict = Depends(current_user)):
         # You pick models when spending your own money: your own key, or (for the
         # admin) the env key. Plan users on the shared key get the fixed default.
         "can_choose_models": has_api_key or bool(user.get("is_admin")),
-        "model_translate": _valid_model(await db.get_setting(user["id"], "model_translate")),
-        "model_reader": _valid_model(await db.get_setting(user["id"], "model_reader")),
+        "model_translate": _valid_model(prefs.get("model_translate")),
+        "model_reader": _valid_model(prefs.get("model_reader")),
         "available_models": translation.MODEL_ALLOWLIST,
         "default_model": translation.DEFAULT_MODEL,
         # Admin-only: author Learning-Path lessons on the premium model.
-        "lesson_premium": await db.get_setting(user["id"], "lesson_premium") == "1",
+        "lesson_premium": prefs.get("lesson_premium") == "1",
         "lesson_premium_model": grammar_lessons.GENERATION_MODEL,
         # Admin-only A/B knob: which model authors lessons (Gemini or Claude).
         # Empty string = follow lesson_premium / the default reader model.
-        "lesson_model": _valid_lesson_model(await db.get_setting(user["id"], "lesson_model")) or "",
+        "lesson_model": _valid_lesson_model(prefs.get("lesson_model")) or "",
         "lesson_model_options": LESSON_MODEL_ALLOWLIST,
-        "learner_profile": await db.get_setting(user["id"], "learner_profile") or "",
+        "learner_profile": prefs.get("learner_profile") or "",
         "lesson_buffer": lesson_buffer,
-        "chat_compact_phrases": (await db.get_setting(user["id"], "chat_compact_phrases") or "false") == "true",
+        "chat_compact_phrases": (prefs.get("chat_compact_phrases") or "false") == "true",
         "populate_min_score": populate_min_score,
-        "daily_xp_goal": await _daily_goal(user["id"]),
-        "lesson_length": _valid_lesson_length(await db.get_setting(user["id"], "lesson_length")),
+        "daily_xp_goal": _goal_from_setting(prefs.get("daily_xp_goal")),
+        "lesson_length": _valid_lesson_length(prefs.get("lesson_length")),
         # AI Speak practice defaults ON (only "false" turns it off).
-        "lesson_ai_speak": (await db.get_setting(user["id"], "lesson_ai_speak") or "true") != "false",
+        "lesson_ai_speak": (prefs.get("lesson_ai_speak") or "true") != "false",
         # Warm-up steps also default ON and can be skipped at play time.
-        "lesson_warmup": (await db.get_setting(user["id"], "lesson_warmup") or "true") != "false",
+        "lesson_warmup": (prefs.get("lesson_warmup") or "true") != "false",
         # 🎤 Speaking drills inside lessons. Defaults ON: the drill only asks for
         # the microphone once the learner taps it, and browsers without speech
         # recognition never see one (the player drops them client-side).
-        "speaking_drills": (await db.get_setting(user["id"], "speaking_drills") or "true") != "false",
+        "speaking_drills": (prefs.get("speaking_drills") or "true") != "false",
         # Boost for our own audio, against whatever else is playing. 1.0 = the
         # clip as recorded (and no Web Audio routing at all on the client).
-        "audio_volume": _audio_volume(await db.get_setting(user["id"], "audio_volume")),
+        "audio_volume": _audio_volume(prefs.get("audio_volume")),
         # Play audio alongside the user's music instead of stopping it. Defaults
         # OFF, and that default is load-bearing: the mixing audio-session types
         # are silenced by the iPhone's Ring/Silent switch, so ON means a learner
         # with their phone on silent hears NOTHING anywhere in the app. Being
         # heard beats not interrupting a podcast. See applyAudioSession.
-        "audio_mix": (await db.get_setting(user["id"], "audio_mix") or "false") == "true",
-        "course_focus": _valid_course_focus(await db.get_setting(user["id"], "course_focus")),
+        "audio_mix": (prefs.get("audio_mix") or "false") == "true",
+        "course_focus": _valid_course_focus(prefs.get("course_focus")),
         # Unlike focus (a user-wide preference), level belongs to the current
         # language's active course. It changes only future planning.
         "course_level": _valid_course_level(course_level),
         # IANA zone deciding when the learner's day rolls over (streak, XP ring,
         # daily quests, new-card cap). Auto-detected by the client; UTC until then.
-        "timezone": await db.get_setting(user["id"], "timezone") or db.DEFAULT_TIMEZONE,
+        "timezone": prefs.get("timezone") or db.DEFAULT_TIMEZONE,
     }
 
 
@@ -2788,8 +2374,12 @@ _DAILY_XP_GOAL = 50   # default XP target for the daily-goal ring (daily_xp_goal
 
 async def _daily_goal(user_id: int) -> int:
     """The user's daily XP goal (D1: adjustable; falls back to the old fixed 50)."""
+    return _goal_from_setting(await db.get_setting(user_id, "daily_xp_goal"))
+
+
+def _goal_from_setting(value: str | None) -> int:
     try:
-        goal = int(await db.get_setting(user_id, "daily_xp_goal") or _DAILY_XP_GOAL)
+        goal = int(value or _DAILY_XP_GOAL)
     except (ValueError, TypeError):
         goal = _DAILY_XP_GOAL
     return max(10, min(200, goal))
@@ -2873,8 +2463,35 @@ async def quest_claim(user: dict = Depends(current_user)):
             "daily_goal": await _daily_goal(user["id"])}
 
 
+def _mp3_response(request: Request, data: bytes, *, etag: str | None = None,
+                  cache_control: str = "private, no-cache") -> Response:
+    """Handle the same media probes and seeks for cards, lessons and stories."""
+    if not etag:
+        etag = '"' + hashlib.sha256(data).hexdigest() + '"'
+    headers = {"Cache-Control": cache_control, "ETag": etag, "Accept-Ranges": "bytes"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    # Media players use single byte ranges to seek and to resume full stories.
+    if request.headers.get("if-range", etag) == etag:
+        byte_range = re.fullmatch(r"bytes=(\d{0,16})-(\d{0,16})", request.headers.get("range", ""))
+        if byte_range and any(byte_range.groups()):
+            first, last = byte_range.groups()
+            length = len(data)
+            if first:
+                start = int(first)
+                end = min(int(last) if last else length - 1, length - 1)
+            else:
+                start = max(0, length - int(last))
+                end = length - 1
+            if start > end:
+                return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{length}"})
+            headers["Content-Range"] = f"bytes {start}-{end}/{length}"
+            return Response(data[start:end + 1], status_code=206, media_type="audio/mpeg", headers=headers)
+    return Response(data, media_type="audio/mpeg", headers=headers)
+
+
 @app.get("/api/audio/{card_id}")
-async def get_audio(card_id: int, user: dict = Depends(current_user)):
+async def get_audio(request: Request, card_id: int, user: dict = Depends(current_user)):
     data = await db.get_audio(user["id"], card_id)
     if not data:
         card = await db.get_card(user["id"], card_id)
@@ -2886,13 +2503,13 @@ async def get_audio(card_id: int, user: dict = Depends(current_user)):
         # letting the exception become a 500 — and never persist the failure,
         # so the next play tries again.
         try:
-            data = await audio.generate(card["target_text"],
-                                        card.get("target_lang", "yue"))
+            data = await audio.playback_clip(user["id"], card["target_text"],
+                                             card.get("target_lang", "yue"))
         except Exception:
             logger.exception("TTS failed for card %s", card_id)
             raise HTTPException(502, "Audio generation failed")
-        await db.set_audio(user["id"], card_id, data)
-    return Response(content=bytes(data), media_type="audio/mpeg")
+        await db.set_audio(user["id"], card_id, data, card["target_text"])
+    return _mp3_response(request, bytes(data))
 
 
 class ReviewRequest(BaseModel):
@@ -3553,6 +3170,12 @@ async def create_course(request: Request, req: CreateCourseRequest, user: dict =
 async def list_courses(user: dict = Depends(current_user)):
     lang = await db.get_setting(user["id"], "default_target_lang") or "yue"
     return {"courses": await db.get_courses(user["id"], target_lang=lang)}
+
+
+@app.get("/api/study/next-lesson")
+async def next_study_lesson(user: dict = Depends(current_user)):
+    lang = await db.get_setting(user["id"], "default_target_lang") or "yue"
+    return await db.next_study_lesson(user["id"], lang)
 
 
 @app.get("/api/courses/active")
@@ -4846,26 +4469,10 @@ async def textbook_study_audio(request: Request, textbook_id: int, unit_number: 
         return Response(status_code=304, headers=headers)
     if data is None:
         try:
-            data = await audio.generate(text, lang)
+            data = await audio.playback_clip(user["id"], text, lang)
         except Exception as exc:
             raise HTTPException(502, "Could not generate audio. Try again.") from exc
-    # Media players use single byte ranges to seek and to resume full stories.
-    if request.headers.get("if-range", etag) == etag:
-        byte_range = re.fullmatch(r"bytes=(\d{0,16})-(\d{0,16})", request.headers.get("range", ""))
-        if byte_range and any(byte_range.groups()):
-            first, last = byte_range.groups()
-            length = len(data)
-            if first:
-                start = int(first)
-                end = min(int(last) if last else length - 1, length - 1)
-            else:
-                start = max(0, length - int(last))
-                end = length - 1
-            if start > end:
-                return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{length}"})
-            headers["Content-Range"] = f"bytes {start}-{end}/{length}"
-            return Response(data[start:end + 1], status_code=206, media_type="audio/mpeg", headers=headers)
-    return Response(data, media_type="audio/mpeg", headers=headers)
+    return _mp3_response(request, data, etag=etag)
 
 
 @app.get("/api/textbooks/{textbook_id}/units")
@@ -7362,11 +6969,10 @@ async def tts(request: Request, text: str, lang: str = "yue", user: dict = Depen
     if lang not in translation.LANG_INFO:
         lang = "yue"
     try:
-        data = await audio.generate(text[:200], lang)
+        data = await audio.playback_clip(user["id"], text[:200], lang)
     except Exception:
         raise HTTPException(502, "TTS failed")
-    return Response(content=data, media_type="audio/mpeg",
-                    headers={"Cache-Control": "public, max-age=86400"})
+    return _mp3_response(request, data, cache_control="private, max-age=86400")
 
 
 # ── Admin: dashboard ─────────────────────────────────────────────────────────
@@ -8248,7 +7854,7 @@ async def reader_preload(
                     trans_text = ""
             if need_audio:
                 try:
-                    audio_bytes = await audio.generate(sent_text, text["target_lang"])
+                    audio_bytes = await audio.playback_clip(user["id"], sent_text, text["target_lang"])
                 except Exception:
                     audio_bytes = None
 
@@ -8264,28 +7870,22 @@ async def reader_preload(
 
 
 @app.get("/api/reader/texts/{text_id}/sentences/{idx}/audio")
-async def sentence_audio(text_id: int, idx: int, user: dict = Depends(current_user)):
+async def sentence_audio(request: Request, text_id: int, idx: int, user: dict = Depends(current_user)):
     data = await db.get_sentence_audio(user["id"], text_id, idx)
     if not data:
         raise HTTPException(404, "Audio not ready")
-    return Response(content=data, media_type="audio/mpeg")
+    return _mp3_response(request, data)
 
 
-class SentenceTranslateRequest(BaseModel):
+class ReaderSentenceRequest(BaseModel):
     text: str
     target_lang: str = "yue"
     text_id: int | None = None
     sentence_idx: int | None = None
 
 
-@app.post("/api/reader/translate-sentence")
-@limiter.limit("60/minute")
-async def reader_translate_sentence(
-    request: Request,
-    req: SentenceTranslateRequest,
-    user: dict = Depends(current_user),
-):
-    """Translate a single reader sentence to English using a plain prose prompt."""
+async def _reader_sentence_text(req: ReaderSentenceRequest, user_id: int) -> str:
+    """Validate the shared input before caching audio or translations on a story."""
     if req.target_lang not in translation.LANG_INFO:
         raise HTTPException(400, "Unsupported language")
     text_value = req.text.strip()
@@ -8296,11 +7896,23 @@ async def reader_translate_sentence(
     if req.text_id is not None:
         if req.sentence_idx is None or not 0 <= req.sentence_idx < 10_000:
             raise HTTPException(400, "Invalid sentence index")
-        stored_text = await db.get_reader_text(user["id"], req.text_id)
+        stored_text = await db.get_reader_text(user_id, req.text_id)
         if not stored_text:
             raise HTTPException(404, "Text not found")
         if stored_text["target_lang"] != req.target_lang:
             raise HTTPException(400, "Language does not match the saved text")
+    return text_value
+
+
+@app.post("/api/reader/translate-sentence")
+@limiter.limit("60/minute")
+async def reader_translate_sentence(
+    request: Request,
+    req: ReaderSentenceRequest,
+    user: dict = Depends(current_user),
+):
+    """Translate a single reader sentence to English using a plain prose prompt."""
+    text_value = await _reader_sentence_text(req, user["id"])
     access = await _resolve_gemini(user)
     result = await translation.translate_sentence(
         text_value, req.target_lang,
@@ -8394,13 +8006,6 @@ async def reader_add_all_vocab(
     return {"added": added, "skipped": skipped, "total_new": len(new_words)}
 
 
-class ReaderTTSRequest(BaseModel):
-    text: str
-    target_lang: str = "yue"
-    text_id: int | None = None
-    sentence_idx: int | None = None
-
-
 @app.get("/api/reader/texts/{text_id}/romanize")
 async def reader_romanize(text_id: int, user: dict = Depends(current_user)):
     """Return a word→romanization map for all tokens in the text."""
@@ -8415,13 +8020,15 @@ async def reader_romanize(text_id: int, user: dict = Depends(current_user)):
 
 @app.post("/api/reader/tts")
 @limiter.limit("120/minute;1000/day")
-async def reader_tts(request: Request, req: ReaderTTSRequest, user: dict = Depends(current_user)):
-    if not req.text.strip():
-        raise HTTPException(400, "Text is empty")
-    data = await audio.generate(req.text.strip(), req.target_lang)
+async def reader_tts(request: Request, req: ReaderSentenceRequest, user: dict = Depends(current_user)):
+    text_value = await _reader_sentence_text(req, user["id"])
+    try:
+        data = await audio.playback_clip(user["id"], text_value, req.target_lang)
+    except Exception as exc:
+        raise HTTPException(502, "Audio generation failed") from exc
     if req.text_id is not None and req.sentence_idx is not None:
         await db.upsert_reader_sentence(
-            req.text_id, req.sentence_idx, req.text.strip(),
+            req.text_id, req.sentence_idx, text_value,
             audio_data=data,
         )
     return Response(content=data, media_type="audio/mpeg")

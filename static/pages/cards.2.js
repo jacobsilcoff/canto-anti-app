@@ -1,19 +1,25 @@
 
   // ── FAB menu ──
   function toggleAddMenu() {
-    document.getElementById('add-fab-menu').classList.toggle('open');
+    const open = document.getElementById('add-fab-menu').classList.toggle('open');
+    document.getElementById('add-fab').setAttribute('aria-expanded', open);
   }
   document.addEventListener('click', function(e) {
     if (!e.target.closest('.add-fab') && !e.target.closest('.add-fab-menu'))
-      document.getElementById('add-fab-menu').classList.remove('open');
+      closeAddMenu();
   });
+
+  function closeAddMenu() {
+    document.getElementById('add-fab-menu').classList.remove('open');
+    document.getElementById('add-fab').setAttribute('aria-expanded', 'false');
+  }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAddMenu(); });
 
   // ── Translate panel (full port of the translate page) ──
   let _trTargetLang = null;
   let _trSourceIsTarget = false;   // false: en → target, true: target → en
   let _trLastResult = null;
   let _trCardId = null;
-  let _trAudioEl = null;
   let _trStickyPicker = null;
   let _trSavedNotes = '';
   let _trAiNotes = '';
@@ -21,23 +27,14 @@
   function _trEsc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
   function _trLi() { return langByCode[_trTargetLang] || null; }
 
-  // Keep the panel below the sticky header so the menu bar stays visible.
-  function _trPositionPanels() {
-    const h = document.querySelector('header');
-    const top = h ? Math.max(0, Math.round(h.getBoundingClientRect().bottom)) : 0;
-    document.getElementById('translate-panel').style.top = top + 'px';
-    document.getElementById('community-panel').style.top = top + 'px';
-  }
-  window.addEventListener('resize', _trPositionPanels);
-
   function openTranslatePanel() {
-    document.getElementById('add-fab-menu').classList.remove('open');
+    closeAddMenu();
     document.getElementById('add-fab').style.display = 'none';
     if (!_trTargetLang) _trTargetLang = (settings && settings.default_target_lang) || 'yue';
     _trEnsureLabelPicker();
     if (_trStickyPicker) _trStickyPicker.setLabels(allLabels);
     trUpdateDirectionButtons();
-    _trPositionPanels();
+    CantoShell.clips.stop();
     document.getElementById('translate-panel').classList.add('open');
     document.getElementById('tr-input').focus();
   }
@@ -104,7 +101,7 @@
     document.getElementById('tr-notes-summary-full').style.display = 'none';
     document.getElementById('tr-ai-notes-block').style.display = 'none';
     _trSavedNotes = ''; _trAiNotes = ''; _trCardId = null; _trLastResult = null;
-    if (_trAudioEl) { _trAudioEl.pause(); _trAudioEl = null; }
+    CantoShell.clips.stop();
     document.getElementById('tr-audio-btn').classList.remove('playing');
   }
 
@@ -327,33 +324,12 @@
     ind.classList.add('show');
     setTimeout(() => ind.classList.remove('show'), 3000);
 
-    if (_trAudioEl) { _trAudioEl.pause(); _trAudioEl = null; }
+    CantoShell.clips.stop();
     document.getElementById('tr-audio-btn').classList.remove('playing');
   }
 
   function trPlayAudio() {
-    if (!_trCardId) return;
-    if (_trAudioEl && !_trAudioEl.paused) {
-      _trAudioEl.pause();
-      document.getElementById('tr-audio-btn').classList.remove('playing');
-      return;
-    }
-    const _clear = () => document.getElementById('tr-audio-btn').classList.remove('playing');
-    let _b = null;
-    try { _b = CantoShell.playBoosted('/api/audio/' + _trCardId, _clear); } catch {}
-    if (_b) {
-      document.getElementById('tr-audio-btn').classList.add('playing');
-      _b.catch(_clear);
-      return;
-    }
-    _trAudioEl = new Audio('/api/audio/' + _trCardId);
-    document.getElementById('tr-audio-btn').classList.add('playing');
-    _trAudioEl.onended = () => document.getElementById('tr-audio-btn').classList.remove('playing');
-    // Without a catch the button sticks in 'playing' forever and the failure
-    // is invisible — audio is synthesised lazily, so it can fail transiently.
-    _trAudioEl.play().catch(() => {
-      document.getElementById('tr-audio-btn').classList.remove('playing');
-    });
+    CantoShell.clips.toggleCard(_trCardId, document.getElementById('tr-audio-btn'));
   }
 
   document.getElementById('tr-input').addEventListener('keydown', function(e) {
@@ -365,9 +341,9 @@
   let _cdImported = new Set();
 
   function openCommunityPanel() {
-    document.getElementById('add-fab-menu').classList.remove('open');
+    closeAddMenu();
     document.getElementById('add-fab').style.display = 'none';
-    _trPositionPanels();
+    CantoShell.clips.stop();
     document.getElementById('community-panel').classList.add('open');
     _cdLoadDecks();
   }
