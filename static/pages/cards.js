@@ -290,6 +290,49 @@
     return `?label_ids=${ids.join(',')}`;
   }
 
+  const matchDialog = document.getElementById('cards-match');
+  const matchBody = document.getElementById('cards-match-body');
+  const matchOpen = document.getElementById('cards-match-open');
+  let matchRequest;
+  let disposeMatch;
+  function closeMatch() {
+    matchRequest?.abort();
+    disposeMatch?.();
+    disposeMatch = null;
+    matchBody.replaceChildren();
+  }
+  matchDialog.addEventListener('close', closeMatch);
+  matchOpen.addEventListener('click', async () => {
+    matchRequest?.abort();
+    const request = matchRequest = new AbortController();
+    matchBody.textContent = 'Loading cards…';
+    matchDialog.showModal();
+    try {
+      const response = await fetch('/api/cards/all-faces' + filterQuery(), { signal: request.signal });
+      if (!response.ok) throw new Error();
+      const { cards } = await response.json();
+      if (!request.signal.aborted && matchDialog.open) {
+        const targets = cards.filter(card => card.face === 'target');
+        const lang = targets[0]?.target_lang;
+        disposeMatch = VocabMatch.mount(matchBody, targets, {
+          async award(round) {
+            const result = await fetch('/api/cards/quick-match', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...round, lang }),
+            });
+            if (!result.ok) throw new Error('Could not save match XP.');
+            const { xp } = await result.json();
+            if (xp) window.CantoShell?.refresh().catch(() => {});
+            return xp;
+          },
+        });
+      }
+    } catch {
+      if (!request.signal.aborted) matchBody.textContent = 'Could not load cards. Close and try again.';
+    }
+  });
+
   // ── Priority dots ─────────────────────────────────────────────────────────
   function renderPriorityDots(priority, interactive, onChange) {
     const wrap = document.createElement('div');
@@ -1869,6 +1912,7 @@
   })();
 
   document.addEventListener('keydown', e => {
+    if (matchDialog.open) return;
     if (document.getElementById('translate-panel').classList.contains('open')) {
       if (e.key === 'Escape') closeTranslatePanel();
       return;
@@ -1915,6 +1959,7 @@
         }
       }
     }
+    matchOpen.disabled = false;
     loadSession(_params.get('study') === '1' ? 'all' : 'due');
   })();
 
